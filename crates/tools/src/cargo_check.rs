@@ -323,36 +323,51 @@ mod tests {
         );
     }
 
+    /// A tiny clean crate named `probe` in a temp dir, with its own `[workspace]` and target dir,
+    /// so the test runs anywhere and never waits on the lock of the build running the tests.
+    fn clean_probe_crate() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+        )
+        .unwrap();
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        std::fs::write(
+            dir.path().join("src/lib.rs"),
+            "pub fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n",
+        )
+        .unwrap();
+        dir
+    }
+
     #[tokio::test]
     async fn test_cargo_check_clean_project() {
         let tool = CargoCheckTool::new();
         let mut ctx = make_test_context();
-        // Use the repo root as working directory
-        ctx.working_dir = std::path::PathBuf::from("/home/krs/graphirm-repo");
+        let krate = clean_probe_crate();
+        ctx.working_dir = krate.path().to_path_buf();
 
-        let out = tool
-            .execute(json!({"package": "graphirm-graph"}), &ctx)
-            .await
-            .unwrap();
+        let out = tool.execute(json!({}), &ctx).await.unwrap();
 
-        assert!(!out.is_error);
-        assert!(out.content.contains("no errors"));
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("no errors"), "{}", out.content);
     }
 
     #[tokio::test]
     async fn test_cargo_check_with_package() {
         let tool = CargoCheckTool::new();
         let mut ctx = make_test_context();
-        ctx.working_dir = std::path::PathBuf::from("/home/krs/graphirm-repo");
+        let krate = clean_probe_crate();
+        ctx.working_dir = krate.path().to_path_buf();
 
         let out = tool
-            .execute(json!({"package": "graphirm-graph"}), &ctx)
+            .execute(json!({"package": "probe"}), &ctx)
             .await
             .unwrap();
 
-        assert!(!out.is_error);
-        // The graphirm-graph crate compiles cleanly, so expect the "passed" message
-        assert!(out.content.contains("no errors") || out.content.contains("##"));
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("no errors"), "{}", out.content);
     }
 
     #[test]
