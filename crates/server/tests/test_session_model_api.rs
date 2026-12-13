@@ -19,15 +19,20 @@ use graphirm_server::{
 };
 use graphirm_tools::ToolRegistry;
 
-fn routed_state() -> AppState {
+/// The shipped config plus a temp workspaces root. The shipped `/data/workspaces` exists only in
+/// the Docker image; elsewhere creating a session failed with 500 before routing was checked.
+/// Keep the returned `TempDir` alive for as long as the state is used.
+fn routed_state() -> (AppState, tempfile::TempDir) {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/default.toml");
-    let default_config =
+    let mut default_config =
         AgentConfig::from_file(std::path::Path::new(path)).expect("shipped default.toml");
     assert!(default_config.model_routing.is_some());
     assert!(default_config.adaptive_routing.is_some());
+    let workspaces = tempfile::tempdir().unwrap();
+    default_config.workspaces_root = Some(workspaces.path().to_path_buf());
 
     let (event_tx, _) = broadcast::channel::<SseEvent>(256);
-    AppState {
+    let state = AppState {
         graph: Arc::new(GraphStore::open_memory().unwrap()),
         llm: Arc::new(MockProvider::fixed("test")),
         tools: Arc::new(ToolRegistry::new()),
@@ -39,7 +44,8 @@ fn routed_state() -> AppState {
         api_key: String::new(),
         allowed_origins: vec![],
         rate_limit_shard: next_test_rate_limit_shard(),
-    }
+    };
+    (state, workspaces)
 }
 
 /// Create a session from `body` and return its stored config.
@@ -69,7 +75,7 @@ async fn session_config(state: &AppState, body: &str) -> AgentConfig {
 
 #[tokio::test]
 async fn explicit_model_turns_routing_off() {
-    let state = routed_state();
+    let (state, _workspaces) = routed_state();
     let config = session_config(
         &state,
         r#"{"model": "openrouter/deepseek/deepseek-v4.1-flash"}"#,
@@ -82,7 +88,7 @@ async fn explicit_model_turns_routing_off() {
 
 #[tokio::test]
 async fn no_model_keeps_the_servers_routing() {
-    let state = routed_state();
+    let (state, _workspaces) = routed_state();
     let config = session_config(&state, r#"{}"#).await;
     assert!(config.model_routing.is_some());
     assert!(config.adaptive_routing.is_some());
@@ -91,7 +97,7 @@ async fn no_model_keeps_the_servers_routing() {
 /// B-0002: after a restart the session is rebuilt from the graph; it must keep its own model.
 #[tokio::test]
 async fn restored_session_keeps_its_explicit_model_and_stays_unrouted() {
-    let state = routed_state();
+    let (state, _workspaces) = routed_state();
     session_config(
         &state,
         r#"{"model": "openrouter/deepseek/deepseek-v4.1-flash"}"#,
