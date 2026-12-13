@@ -910,14 +910,12 @@ pub async fn stream_and_record(
         let text_owned = raw_text.clone();
         match tokio::task::spawn_blocking(move || -> Result<bool, crate::error::AgentError> {
             let n = graph.get_node(&parent_id)?;
-            if n.metadata
+            let already_extracted = n
+                .metadata
                 .get("outline_extracted")
                 .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-            {
-                return Ok(false);
-            }
-            Ok(true)
+                .unwrap_or(false);
+            Ok(!already_extracted)
         })
         .await
         {

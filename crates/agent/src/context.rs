@@ -3947,8 +3947,10 @@ mod tests {
     #[test]
     fn score_node_recency_only_ignores_pagerank_and_distance() {
         let graph = GraphStore::open_memory().unwrap();
-        let mut config = ContextConfig::default();
-        config.recency_only = true;
+        let config = ContextConfig {
+            recency_only: true,
+            ..ContextConfig::default()
+        };
 
         let mut old = GraphNode::new(NodeType::Interaction(InteractionData {
             role: "assistant".to_string(),
@@ -3987,11 +3989,13 @@ mod tests {
         assert!(!agent_cfg.fresh_graph_per_session);
 
         let graph = GraphStore::open_memory().unwrap();
-        let mut config = ContextConfig::default();
-        config.recency_only = false;
-        config.guaranteed_recent_turns = 1;
-        config.tail_max_fraction = 0.9;
-        config.system_prompt = "sys".to_string();
+        let mut config = ContextConfig {
+            recency_only: false,
+            guaranteed_recent_turns: 1,
+            tail_max_fraction: 0.9,
+            system_prompt: "sys".to_string(),
+            ..ContextConfig::default()
+        };
 
         let agent = GraphNode::new(NodeType::Agent(AgentData {
             name: "test-agent".to_string(),

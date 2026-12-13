@@ -144,8 +144,8 @@ pub fn format_score(report: &ScoreReport) -> String {
     out.push('\n');
     for (row, human) in KINDS.iter().enumerate() {
         out.push_str(&format!("{:<16}", human.as_label()));
-        for baseline in 0..KINDS.len() {
-            out.push_str(&format!("  {:<12}", report.confusion[row][baseline]));
+        for count in &report.confusion[row] {
+            out.push_str(&format!("  {:<12}", count));
         }
         out.push('\n');
     }
