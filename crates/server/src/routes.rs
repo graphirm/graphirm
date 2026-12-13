@@ -33,7 +33,7 @@ use crate::state::{AppState, SessionHandle};
 use crate::types::{
     AnnotationRequest, AutoApproveRequest, ContextReportRow, CreateKnowledgeRequest,
     CreateOutlineItemRequest, CreateSessionRequest, EditInteractionRequest, ExportQuery,
-    GraphResponse, HealthResponse, NodeAction, NodeActionRequest, OutlineQuery,
+    GraphResponse, HealthResponse, ListKnowledgeQuery, NodeAction, NodeActionRequest, OutlineQuery,
     PatchGraphNodeRequest, PatchKnowledgeRequest, PatchTaskStatusRequest, PinnedKnowledgeQuery,
     PromptRequest, RateTurnRequest, RenameSessionRequest, RoutingFeedbackRequest,
     SearchKnowledgeQuery, SessionId, SessionResponse, SessionStatus, SseEvent, SseEventType,
@@ -223,6 +223,7 @@ pub fn create_router(state: AppState) -> Router {
         )
         .route("/api/knowledge/pinned", get(list_pinned_knowledge))
         .route("/api/knowledge/search", get(search_knowledge))
+        .route("/api/knowledge/list", get(list_knowledge))
         .route("/api/interactions/{id}/edit", patch(patch_interaction_edit))
         .route(
             "/api/interactions/{id}/routing-feedback",
@@ -1732,6 +1733,27 @@ async fn search_knowledge(
     let graph = state.graph.clone();
     let nodes = tokio::task::spawn_blocking(move || {
         graph.search_knowledge(&q, entity_type.as_deref(), None, limit)
+    })
+    .await
+    .map_err(|e| ServerError::Internal(e.to_string()))?
+    .map_err(ServerError::Graph)?;
+
+    Ok(Json(nodes))
+}
+
+/// `GET /api/knowledge/list?limit=...` — every Knowledge node, newest first, session-independent.
+///
+/// Only Knowledge nodes (not interactions, tasks or other types). `limit` defaults to 1000 and is
+/// capped at [`crate::types::MAX_LIST_LIMIT`]. Same path and shape as the `codeporate-patches`
+/// fork's route, which Codeporate calls, but limited to notes.
+async fn list_knowledge(
+    State(state): State<AppState>,
+    Query(query): Query<ListKnowledgeQuery>,
+) -> Result<Json<Vec<GraphNode>>, ServerError> {
+    let limit = crate::types::list_limit(query.limit);
+    let graph = state.graph.clone();
+    let nodes = tokio::task::spawn_blocking(move || {
+        graph.list_nodes_by_type("knowledge", None, None, limit)
     })
     .await
     .map_err(|e| ServerError::Internal(e.to_string()))?
@@ -3956,6 +3978,72 @@ mod tests {
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         let (status, nodes) =
             search_get(app, "/api/knowledge/search?q=retry", Some("test-key")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(entities(&nodes), vec!["retry-policy"]);
+    }
+
+    // ── GET /api/knowledge/list ───────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn list_knowledge_returns_only_notes_newest_first() {
+        let state = test_app_state();
+        let now = chrono::Utc::now();
+        for (entity, hours_ago) in [("oldest", 3), ("newest", 1), ("middle", 2)] {
+            let mut node = GraphNode::new(NodeType::Knowledge(graphirm_graph::KnowledgeData {
+                entity: entity.to_string(),
+                entity_type: "lesson".to_string(),
+                summary: "a note".to_string(),
+                confidence: 1.0,
+            }));
+            node.created_at = now - chrono::Duration::hours(hours_ago);
+            node.updated_at = node.created_at;
+            state.graph.add_node(node).unwrap();
+        }
+        // Not a note: must not be listed.
+        state
+            .graph
+            .add_node(GraphNode::new(NodeType::Interaction(
+                graphirm_graph::InteractionData {
+                    role: "user".to_string(),
+                    content: "hello".to_string(),
+                    token_count: None,
+                },
+            )))
+            .unwrap();
+        let app = create_router(state);
+
+        let (status, nodes) = search_get(app.clone(), "/api/knowledge/list", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(entities(&nodes), vec!["newest", "middle", "oldest"]);
+
+        let (status, nodes) = search_get(app, "/api/knowledge/list?limit=2", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(entities(&nodes), vec!["newest", "middle"]);
+    }
+
+    #[test]
+    fn list_limit_is_capped() {
+        use crate::types::{MAX_LIST_LIMIT, list_limit};
+        assert_eq!(list_limit(5), 5);
+        assert_eq!(list_limit(MAX_LIST_LIMIT), MAX_LIST_LIMIT);
+        assert_eq!(list_limit(MAX_LIST_LIMIT + 1), MAX_LIST_LIMIT);
+        assert_eq!(list_limit(usize::MAX), MAX_LIST_LIMIT);
+    }
+
+    #[tokio::test]
+    async fn list_knowledge_needs_the_api_key() {
+        let state = AppState {
+            api_key: "test-key".to_string(),
+            ..test_app_state()
+        };
+        add_test_knowledge(&state, "retry-policy", "convention", "Retry uploads");
+        let app = create_router(state);
+
+        let (status, _) = search_get(app.clone(), "/api/knowledge/list", None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = search_get(app.clone(), "/api/knowledge/list", Some("wrong")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, nodes) = search_get(app, "/api/knowledge/list", Some("test-key")).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(entities(&nodes), vec!["retry-policy"]);
     }

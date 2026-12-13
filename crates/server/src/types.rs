@@ -466,6 +466,27 @@ fn default_search_limit() -> usize {
     20
 }
 
+/// Most nodes one `GET /api/knowledge/list` call can return. Codeporate asks for 50 000.
+pub const MAX_LIST_LIMIT: usize = 50_000;
+
+/// Query parameters for `GET /api/knowledge/list`.
+#[derive(Debug, Deserialize)]
+pub struct ListKnowledgeQuery {
+    /// Maximum number of results (default 1000, capped at [`MAX_LIST_LIMIT`]).
+    #[serde(default = "default_list_limit")]
+    pub limit: usize,
+}
+
+fn default_list_limit() -> usize {
+    1000
+}
+
+/// The number of nodes a list call returns for a requested `limit`: never more than
+/// [`MAX_LIST_LIMIT`].
+pub fn list_limit(requested: usize) -> usize {
+    requested.min(MAX_LIST_LIMIT)
+}
+
 /// Request body for `PATCH /api/sessions/:id/turns/:turn_id/rating`.
 #[derive(Debug, Deserialize)]
 pub struct RateTurnRequest {
