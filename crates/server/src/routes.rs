@@ -35,9 +35,9 @@ use crate::types::{
     CreateOutlineItemRequest, CreateSessionRequest, EditInteractionRequest, ExportQuery,
     GraphResponse, HealthResponse, NodeAction, NodeActionRequest, OutlineQuery,
     PatchGraphNodeRequest, PatchKnowledgeRequest, PatchTaskStatusRequest, PinnedKnowledgeQuery,
-    PromptRequest, RateTurnRequest, RenameSessionRequest, RoutingFeedbackRequest, SessionId,
-    SessionResponse, SessionStatus, SseEvent, SseEventType, StrategyReport, SubgraphQuery,
-    TraceAnalysisQuery,
+    PromptRequest, RateTurnRequest, RenameSessionRequest, RoutingFeedbackRequest,
+    SearchKnowledgeQuery, SessionId, SessionResponse, SessionStatus, SseEvent, SseEventType,
+    StrategyReport, SubgraphQuery, TraceAnalysisQuery,
 };
 
 /// When [`AppState::memory_retriever`] is configured, embed the Knowledge node so semantic
@@ -222,6 +222,7 @@ pub fn create_router(state: AppState) -> Router {
                 .delete(delete_knowledge),
         )
         .route("/api/knowledge/pinned", get(list_pinned_knowledge))
+        .route("/api/knowledge/search", get(search_knowledge))
         .route("/api/interactions/{id}/edit", patch(patch_interaction_edit))
         .route(
             "/api/interactions/{id}/routing-feedback",
@@ -1708,6 +1709,33 @@ async fn list_pinned_knowledge(
         .await
         .map_err(|e| ServerError::Internal(e.to_string()))?
         .map_err(ServerError::Graph)?;
+
+    Ok(Json(nodes))
+}
+
+/// `GET /api/knowledge/search?q=...&entity_type=...&limit=...` — keyword search over Knowledge nodes.
+///
+/// Case-insensitive substring match on entity, entity_type and summary, newest first
+/// (`GraphStore::search_knowledge`). Not semantic. A blank `q` is a 400; `limit` is capped at
+/// [`crate::types::MAX_SEARCH_LIMIT`].
+async fn search_knowledge(
+    State(state): State<AppState>,
+    Query(query): Query<SearchKnowledgeQuery>,
+) -> Result<Json<Vec<GraphNode>>, ServerError> {
+    let q = query.q.trim().to_string();
+    if q.is_empty() {
+        return Err(ServerError::BadRequest("q must not be blank".to_string()));
+    }
+    let limit = query.limit.min(crate::types::MAX_SEARCH_LIMIT);
+    let entity_type = query.entity_type;
+
+    let graph = state.graph.clone();
+    let nodes = tokio::task::spawn_blocking(move || {
+        graph.search_knowledge(&q, entity_type.as_deref(), None, limit)
+    })
+    .await
+    .map_err(|e| ServerError::Internal(e.to_string()))?
+    .map_err(ServerError::Graph)?;
 
     Ok(Json(nodes))
 }
@@ -3786,6 +3814,150 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(pinned.status(), StatusCode::OK);
+    }
+
+    // ── GET /api/knowledge/search ─────────────────────────────────────────────
+
+    fn add_test_knowledge(state: &AppState, entity: &str, entity_type: &str, summary: &str) {
+        state
+            .graph
+            .add_node(GraphNode::new(NodeType::Knowledge(
+                graphirm_graph::KnowledgeData {
+                    entity: entity.to_string(),
+                    entity_type: entity_type.to_string(),
+                    summary: summary.to_string(),
+                    confidence: 1.0,
+                },
+            )))
+            .unwrap();
+    }
+
+    async fn search_get(app: Router, uri: &str, key: Option<&str>) -> (StatusCode, Vec<GraphNode>) {
+        let mut req = Request::builder().uri(uri);
+        if let Some(k) = key {
+            req = req.header("authorization", format!("Bearer {k}"));
+        }
+        let resp = app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        let status = resp.status();
+        let body = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
+            .await
+            .unwrap();
+        let nodes = if status == StatusCode::OK {
+            serde_json::from_slice(&body).unwrap()
+        } else {
+            vec![]
+        };
+        (status, nodes)
+    }
+
+    fn entities(nodes: &[GraphNode]) -> Vec<String> {
+        nodes
+            .iter()
+            .map(|n| match &n.node_type {
+                NodeType::Knowledge(k) => k.entity.clone(),
+                other => panic!("expected knowledge, got {other:?}"),
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn search_knowledge_matches_words_case_insensitively() {
+        let state = test_app_state();
+        add_test_knowledge(
+            &state,
+            "retry-policy",
+            "convention",
+            "Retry S3 uploads three times",
+        );
+        add_test_knowledge(
+            &state,
+            "auth-flow",
+            "lesson",
+            "Login uses short-lived tokens",
+        );
+        add_test_knowledge(&state, "s3-bucket", "lesson", "Uploads go to one bucket");
+        let app = create_router(state);
+
+        let (status, nodes) =
+            search_get(app.clone(), "/api/knowledge/search?q=UPLOADS", None).await;
+        assert_eq!(status, StatusCode::OK);
+        let mut found = entities(&nodes);
+        found.sort();
+        assert_eq!(found, vec!["retry-policy", "s3-bucket"]);
+
+        let (status, nodes) = search_get(
+            app.clone(),
+            "/api/knowledge/search?q=uploads&entity_type=lesson",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(entities(&nodes), vec!["s3-bucket"]);
+
+        let (status, nodes) =
+            search_get(app, "/api/knowledge/search?q=nothing-like-this", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(nodes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn search_knowledge_rejects_blank_query() {
+        let app = create_router(test_app_state());
+        for uri in [
+            "/api/knowledge/search",
+            "/api/knowledge/search?q=",
+            "/api/knowledge/search?q=%20%20",
+        ] {
+            let (status, _) = search_get(app.clone(), uri, None).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn search_knowledge_caps_limit() {
+        let state = test_app_state();
+        for i in 0..(crate::types::MAX_SEARCH_LIMIT + 5) {
+            add_test_knowledge(&state, &format!("note-{i}"), "lesson", "same topic");
+        }
+        let app = create_router(state);
+
+        let (status, nodes) = search_get(
+            app.clone(),
+            "/api/knowledge/search?q=topic&limit=1000",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(nodes.len(), crate::types::MAX_SEARCH_LIMIT);
+
+        let (status, nodes) =
+            search_get(app.clone(), "/api/knowledge/search?q=topic&limit=3", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(nodes.len(), 3);
+
+        let (status, nodes) = search_get(app, "/api/knowledge/search?q=topic", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(nodes.len(), 20);
+    }
+
+    #[tokio::test]
+    async fn search_knowledge_needs_the_api_key() {
+        let state = AppState {
+            api_key: "test-key".to_string(),
+            ..test_app_state()
+        };
+        add_test_knowledge(&state, "retry-policy", "convention", "Retry uploads");
+        let app = create_router(state);
+
+        let (status, _) = search_get(app.clone(), "/api/knowledge/search?q=retry", None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) =
+            search_get(app.clone(), "/api/knowledge/search?q=retry", Some("wrong")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, nodes) =
+            search_get(app, "/api/knowledge/search?q=retry", Some("test-key")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(entities(&nodes), vec!["retry-policy"]);
     }
 
     // ── agent_event_to_sse ────────────────────────────────────────────────────

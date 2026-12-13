@@ -445,6 +445,27 @@ fn default_pinned_limit() -> usize {
     50
 }
 
+/// Most results one `GET /api/knowledge/search` call can return.
+pub const MAX_SEARCH_LIMIT: usize = 100;
+
+/// Query parameters for `GET /api/knowledge/search`.
+#[derive(Debug, Deserialize)]
+pub struct SearchKnowledgeQuery {
+    /// Words to look for in entity, entity_type and summary (case-insensitive). Must not be blank.
+    #[serde(default)]
+    pub q: String,
+    /// Only return nodes with exactly this `entity_type`.
+    #[serde(default)]
+    pub entity_type: Option<String>,
+    /// Maximum number of results (default 20, capped at [`MAX_SEARCH_LIMIT`]).
+    #[serde(default = "default_search_limit")]
+    pub limit: usize,
+}
+
+fn default_search_limit() -> usize {
+    20
+}
+
 /// Request body for `PATCH /api/sessions/:id/turns/:turn_id/rating`.
 #[derive(Debug, Deserialize)]
 pub struct RateTurnRequest {
