@@ -70,7 +70,7 @@ fn report_endpoint_frequency(entries: &[LogEntry]) {
     }
 
     let mut sorted: Vec<_> = counts.into_iter().collect();
-    sorted.sort_by(|a, b| b.1.cmp(&a.1));
+    sorted.sort_by_key(|e| std::cmp::Reverse(e.1));
 
     let total = entries.len() as f64;
     println!("{:<45}  {:>5}  {:>6}", "ENDPOINT", "COUNT", "  %");
@@ -91,7 +91,7 @@ fn report_group_distribution(entries: &[LogEntry]) {
     }
 
     let mut sorted: Vec<_> = counts.into_iter().collect();
-    sorted.sort_by(|a, b| b.1.cmp(&a.1));
+    sorted.sort_by_key(|e| std::cmp::Reverse(e.1));
 
     let total = entries.len() as f64;
     for (group, count) in &sorted {
@@ -112,7 +112,7 @@ fn report_method_distribution(entries: &[LogEntry]) {
     }
 
     let mut sorted: Vec<_> = counts.into_iter().collect();
-    sorted.sort_by(|a, b| b.1.cmp(&a.1));
+    sorted.sort_by_key(|e| std::cmp::Reverse(e.1));
 
     for (method, count) in &sorted {
         let pct = (*count as f64 / entries.len() as f64) * 100.0;
@@ -133,7 +133,7 @@ fn report_call_sequences(entries: &[LogEntry]) {
     }
 
     let mut sorted: Vec<_> = bigrams.into_iter().collect();
-    sorted.sort_by(|a, b| b.1.cmp(&a.1));
+    sorted.sort_by_key(|e| std::cmp::Reverse(e.1));
 
     println!("{:<80}  {:>5}", "SEQUENCE", "COUNT");
     println!("{}", "-".repeat(87));
@@ -159,7 +159,7 @@ fn report_timing_stats(entries: &[LogEntry]) {
     println!("{}", "-".repeat(75));
 
     let mut sorted: Vec<_> = by_endpoint.into_iter().collect();
-    sorted.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+    sorted.sort_by_key(|e| std::cmp::Reverse(e.1.len()));
 
     for (endpoint, mut times) in sorted {
         times.sort_by(|a, b| a.partial_cmp(b).unwrap());

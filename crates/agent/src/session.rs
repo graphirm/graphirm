@@ -425,9 +425,11 @@ mod tests {
         assert!(same.get_node(&marker_id).is_ok());
 
         let dir = tempfile::tempdir().unwrap();
-        let mut config = AgentConfig::default();
-        config.fresh_graph_per_session = true;
-        config.fresh_graph_dir = Some(dir.path().to_path_buf());
+        let config = AgentConfig {
+            fresh_graph_per_session: true,
+            fresh_graph_dir: Some(dir.path().to_path_buf()),
+            ..AgentConfig::default()
+        };
         let fresh = open_session_graph(shared, &config).unwrap();
         assert!(fresh.get_node(&marker_id).is_err());
     }
