@@ -180,14 +180,9 @@ The tool is read-only for bfs/list_type/search/semantic/neighbors/parts/stats mo
                     "description": "Status for update action"
                 }
             },
-            "required": ["mode"],
-            "allOf": [{
-                "if": {
-                    "properties": { "mode": { "const": "bfs" } },
-                    "required": ["mode"]
-                },
-                "then": { "required": ["node_id", "depth"] }
-            }]
+            // bfs also needs node_id and depth: stated in their descriptions and refused by execute_bfs. Not a
+            // top-level `allOf`, which OpenAI models refuse for the whole tool (B-0005).
+            "required": ["mode"]
         })
     }
 
@@ -1245,23 +1240,20 @@ mod tests {
         }
     }
 
-    #[test]
-    fn bfs_mode_schema_requires_node_id_and_depth() {
-        let params = GraphQueryTool::new().parameters();
-        let branches = params["allOf"]
-            .as_array()
-            .expect("schema states bfs requirements");
-        let then_required: Vec<&str> = branches
-            .iter()
-            .find(|branch| branch["if"]["properties"]["mode"]["const"] == "bfs")
-            .expect("a branch for bfs")["then"]["required"]
-            .as_array()
-            .expect("bfs required list")
-            .iter()
-            .filter_map(|value| value.as_str())
-            .collect();
-        assert!(then_required.contains(&"node_id"));
-        assert!(then_required.contains(&"depth"));
+    #[tokio::test]
+    async fn bfs_without_node_id_or_depth_is_refused() {
+        let ctx = make_test_context();
+        let tool = GraphQueryTool::new();
+        for args in [
+            serde_json::json!({"mode": "bfs", "depth": 2}),
+            serde_json::json!({"mode": "bfs", "node_id": "x"}),
+        ] {
+            let err = tool.execute(args.clone(), &ctx).await.expect_err("refused");
+            assert!(
+                matches!(err, ToolError::InvalidArguments(_)),
+                "{args}: {err:?}"
+            );
+        }
     }
 
     #[tokio::test]
