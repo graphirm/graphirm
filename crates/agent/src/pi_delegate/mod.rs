@@ -19,6 +19,7 @@
 //!   ([`register_pi_delegate`]) and the system-prompt notice
 //!   ([`apply_pi_delegate_system_notice`]).
 
+pub mod direct;
 pub mod events;
 pub mod graph;
 pub mod label;
@@ -27,6 +28,7 @@ pub mod process;
 pub mod score;
 pub mod tool;
 
+pub use direct::{DIRECTOR_NAME, DirectRun, run_pi_direct};
 pub use events::{MAX_ERROR_CHARS, PiEvent, flatten_content, flatten_result, parse_line};
 pub use graph::{FAILURE_ABANDONED, PI_EXECUTOR, PI_TASK_TITLE, PiRun, PiRunFinish, PiToolCall};
 pub use label::{

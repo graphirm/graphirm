@@ -56,6 +56,26 @@ enum Commands {
         action: KnowledgeAction,
     },
 
+    /// Run Pi on a task in a folder and record the run in the graph, without Graphirm's agent.
+    ///
+    /// Uses `[agent.pi]` from the config (binary, provider, model, timeout). Pi reads its own
+    /// provider key from its environment. Prints one JSON line: director_id, task_id, ok, summary.
+    /// Run it while `serve` is stopped, or on its own database: the graph has one writer.
+    PiRun {
+        /// Folder Pi works in
+        #[arg(long)]
+        workdir: std::path::PathBuf,
+        /// File holding the task text
+        #[arg(long)]
+        task_file: std::path::PathBuf,
+        /// Model for Pi, overriding `[agent.pi].model`
+        #[arg(long)]
+        model: Option<String>,
+        /// Wall-clock cap in seconds (can only lower `[agent.pi].timeout_seconds`)
+        #[arg(long)]
+        timeout: Option<u64>,
+    },
+
     /// Start the HTTP API server
     Serve {
         /// Host to bind to
@@ -365,6 +385,21 @@ async fn main() -> Result<(), GraphirmError> {
                 .with_env_filter("warn")
                 .init();
             commands::gliner::run_validate_agreement(human, gliner, threshold, out)?;
+        }
+        Commands::PiRun {
+            workdir,
+            task_file,
+            model,
+            timeout,
+        } => {
+            tracing_subscriber::fmt()
+                .with_writer(std::io::stderr)
+                .with_env_filter("warn")
+                .init();
+            let ok = commands::pi_run::run(&db_path, &workdir, &task_file, model, timeout).await?;
+            if !ok {
+                std::process::exit(1);
+            }
         }
         Commands::Serve { host, port } => {
             commands::serve::run(&db_path, host, port).await?;
