@@ -74,6 +74,15 @@ enum Commands {
         /// Wall-clock cap in seconds (can only lower `[agent.pi].timeout_seconds`)
         #[arg(long)]
         timeout: Option<u64>,
+        /// Files the change may touch (comma-separated); tests naming them are listed in the task
+        #[arg(long, value_delimiter = ',')]
+        targets: Vec<String>,
+        /// Test command, run with `sh -c` in the work folder after Pi finishes
+        #[arg(long)]
+        test: Option<String>,
+        /// More tries after a failing test run
+        #[arg(long, default_value_t = 2)]
+        retries: u32,
     },
 
     /// Start the HTTP API server
@@ -391,12 +400,24 @@ async fn main() -> Result<(), GraphirmError> {
             task_file,
             model,
             timeout,
+            targets,
+            test,
+            retries,
         } => {
             tracing_subscriber::fmt()
                 .with_writer(std::io::stderr)
                 .with_env_filter("warn")
                 .init();
-            let ok = commands::pi_run::run(&db_path, &workdir, &task_file, model, timeout).await?;
+            let checks = graphirm_agent::pi_delegate::Checks {
+                targets: targets
+                    .into_iter()
+                    .filter(|t| !t.trim().is_empty())
+                    .collect(),
+                test,
+                retries,
+            };
+            let ok = commands::pi_run::run(&db_path, &workdir, &task_file, model, timeout, checks)
+                .await?;
             if !ok {
                 std::process::exit(1);
             }

@@ -28,7 +28,10 @@ pub mod process;
 pub mod score;
 pub mod tool;
 
-pub use direct::{DIRECTOR_NAME, DirectRun, run_pi_direct};
+pub use direct::{
+    CheckedRun, Checks, DIRECTOR_NAME, DirectRun, FEEDBACK_LINES, MAX_COVERING_TESTS,
+    covering_tests, is_test_path, run_pi_checked, run_pi_direct,
+};
 pub use events::{MAX_ERROR_CHARS, PiEvent, flatten_content, flatten_result, parse_line};
 pub use graph::{FAILURE_ABANDONED, PI_EXECUTOR, PI_TASK_TITLE, PiRun, PiRunFinish, PiToolCall};
 pub use label::{
