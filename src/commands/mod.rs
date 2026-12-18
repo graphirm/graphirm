@@ -7,6 +7,7 @@ pub mod import;
 pub mod knowledge;
 pub mod label_pieces;
 pub mod model;
+pub mod pi_run;
 pub mod score_pieces;
 pub mod serve;
 pub mod trace_analysis;
