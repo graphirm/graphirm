@@ -1020,8 +1020,11 @@ fn tag_name(at_tag: &str) -> Option<&str> {
 fn matching_close(html: &str, tag: &str) -> Option<usize> {
     let mut depth = 0i32;
     let mut i = 0usize;
+    let bytes = html.as_bytes();
     while i < html.len() {
-        if !html[i..].starts_with('<') {
+        // Compare bytes, not `&html[i..]`: `i` steps one byte at a time and
+        // lands inside multi-byte characters such as `—`.
+        if bytes[i] != b'<' {
             i += 1;
             continue;
         }
@@ -1058,6 +1061,16 @@ fn matching_close(html: &str, tag: &str) -> Option<usize> {
 mod tests {
     use super::*;
     use sha2::Digest;
+
+    #[test]
+    fn matching_close_steps_over_multibyte_text() {
+        // An em dash inside a part used to panic: "byte index is not a char boundary".
+        let html = "<p id=\"p1\">1.0.1 Fixed — all tests pass.</p><p>next</p>";
+        let end = html.find("</p>").unwrap() + "</p>".len();
+        assert_eq!(matching_close(html, "p"), Some(end));
+        assert_eq!(element_span(html, "p1"), Some((0, end)));
+        assert_eq!(item_span(html, 0, 1), Some((0, end)));
+    }
 
     fn piece(start: usize, end: usize) -> Piece {
         Piece {
