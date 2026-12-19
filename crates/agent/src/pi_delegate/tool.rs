@@ -49,8 +49,9 @@ pub const PI_DELEGATE_TOOL_NAME: &str = "delegate_pi";
 
 /// Appended to the task before spawn. Pi is asked for one HTML index page.
 /// The cutter accepts that page and refuses anything else.
-pub(crate) const HTML_PIECE_INDEX_CONTRACT: &str = "\n\n\
+pub const HTML_PIECE_INDEX_CONTRACT: &str = "\n\n\
 Reply with only HTML. No markdown.\n\
+The HTML is your final message in this chat. Never write it to a file, and create no file for it (no reply.html).\n\
 Each section has exactly one kind. The kind words are:\n\
 statement: a fact that is true no matter what the user decides.\n\
 recommendation: the pick or advice. A recommendation line is one pick plus its reason, like \"Install fmt per project, so everyone uses the same version.\"\n\
