@@ -1365,9 +1365,10 @@ mod tests {
         assert_eq!(reason(unnumbered), "link_not_numbered");
 
         let out_of_order = format!(
-            "{}{}",
+            "{}{}{}",
             nav(&format!("{b}{a}")),
-            format!("{}{}", sec("a", "statement", 1), sec("b", "statement", 2))
+            sec("a", "statement", 1),
+            sec("b", "statement", 2)
         );
         assert_eq!(reason(out_of_order), "numbering_out_of_order");
 

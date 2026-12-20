@@ -254,7 +254,7 @@ async fn changed_paths(
 }
 
 /// Lexically cleaned `path` (no `.` parts), absolute against `workdir`.
-fn resolve_in(workdir: &Path, path: &str) -> std::path::PathBuf {
+pub(crate) fn resolve_in(workdir: &Path, path: &str) -> std::path::PathBuf {
     let joined = workdir.join(path);
     joined
         .components()
