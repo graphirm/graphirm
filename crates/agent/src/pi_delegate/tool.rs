@@ -1251,7 +1251,8 @@ mod tests {
             .iter()
             .find(|n| interaction_content(n) == page)
             .expect("second message");
-        assert!(reply_parts(&ctx.graph, plain).is_empty());
+        // Plain text now gets markdown pieces too; the point is both messages are kept.
+        assert!(!reply_parts(&ctx.graph, plain).is_empty());
         assert_eq!(reply_parts(&ctx.graph, cut).len(), 1);
 
         let seq = dir.path().join("seq-fail.txt");
@@ -1291,12 +1292,13 @@ mod tests {
             .iter()
             .find(|n| interaction_content(n) == "still not html")
             .expect("second failure kept");
+        // Plain text gets markdown pieces now; neither message is lost.
         assert!(
             assistants
                 .iter()
-                .all(|n| reply_parts(&ctx.graph, n).is_empty())
+                .all(|n| !reply_parts(&ctx.graph, n).is_empty())
         );
-        assert!(reply_parts(&ctx.graph, second).is_empty());
+        assert!(!reply_parts(&ctx.graph, second).is_empty());
     }
 
     fn interaction_content(node: &GraphNode) -> &str {

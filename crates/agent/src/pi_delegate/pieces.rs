@@ -734,6 +734,28 @@ fn ranges_tile(text: &str, pieces: &[Piece]) -> bool {
     true
 }
 
+/// Why `cut_html_index` refused a page: the name of the first rule that failed.
+/// Stored as `html_cut_error` on a reply that tried the HTML format.
+///
+/// Reasons: `index_count`, `link_without_href`, `href_not_fragment`,
+/// `link_not_numbered`, `numbering_out_of_order`, `part_missing`,
+/// `class_not_kind`, `span_not_found`, `part_items`, `item_number`,
+/// `item_empty`, `no_parts`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HtmlCutError(pub &'static str);
+
+impl HtmlCutError {
+    pub fn as_str(self) -> &'static str {
+        self.0
+    }
+}
+
+impl std::fmt::Display for HtmlCutError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
 /// Cut one HTML index page into pieces. `Err` when the page is not that index.
 ///
 /// A part counts only when an index link, the target id, and a single kind-word
@@ -742,13 +764,12 @@ fn ranges_tile(text: &str, pieces: &[Piece]) -> bool {
 /// The link is the heading. A missing or different `h2` is logged and ignored.
 /// Two elements with `id="index"` are a failed cut.
 /// `start` and `end` are UTF-8 byte offsets of the part element.
-#[allow(clippy::result_unit_err)]
-pub fn cut_html_index(text: &str) -> Result<Vec<Piece>, ()> {
+pub fn cut_html_index(text: &str) -> Result<Vec<Piece>, HtmlCutError> {
     let doc = scraper::Html::parse_fragment(text);
     if count_id(&doc, "index") != 1 {
-        return Err(());
+        return Err(HtmlCutError("index_count"));
     }
-    let index = html_by_id(&doc, "index")?;
+    let index = html_by_id(&doc, "index").ok_or(HtmlCutError("index_count"))?;
     let mut pieces = Vec::new();
     for anchor in index.descendants() {
         let Some(el) = scraper::ElementRef::wrap(anchor) else {
@@ -757,22 +778,27 @@ pub fn cut_html_index(text: &str) -> Result<Vec<Piece>, ()> {
         if el.value().name() != "a" {
             continue;
         }
-        let href = el.value().attr("href").ok_or(())?;
+        let href = el
+            .value()
+            .attr("href")
+            .ok_or(HtmlCutError("link_without_href"))?;
         let id = href
             .strip_prefix('#')
             .filter(|id| !id.is_empty())
-            .ok_or(())?;
-        let (major, kind, heading) = split_kind_heading(&el.text().collect::<String>()).ok_or(())?;
-        let order = u32::try_from(pieces.len() + 1).map_err(|_| ())?;
+            .ok_or(HtmlCutError("href_not_fragment"))?;
+        let (major, kind, heading) = split_kind_heading(&el.text().collect::<String>())
+            .ok_or(HtmlCutError("link_not_numbered"))?;
+        let order =
+            u32::try_from(pieces.len() + 1).map_err(|_| HtmlCutError("numbering_out_of_order"))?;
         if major != order {
-            return Err(());
+            return Err(HtmlCutError("numbering_out_of_order"));
         }
-        let part = html_by_id(&doc, id)?;
+        let part = html_by_id(&doc, id).ok_or(HtmlCutError("part_missing"))?;
         if !class_is_kind(part.value().attr("class").unwrap_or(""), kind) {
-            return Err(());
+            return Err(HtmlCutError("class_not_kind"));
         }
         warn_if_h2_disagrees(part, order, heading.as_deref());
-        let (start, end) = element_span(text, id).ok_or(())?;
+        let (start, end) = element_span(text, id).ok_or(HtmlCutError("span_not_found"))?;
         let items = part_items(part, text, start, order)?;
         pieces.push(Piece {
             order,
@@ -785,7 +811,7 @@ pub fn cut_html_index(text: &str) -> Result<Vec<Piece>, ()> {
         });
     }
     if pieces.is_empty() {
-        return Err(());
+        return Err(HtmlCutError("no_parts"));
     }
     Ok(pieces)
 }
@@ -798,12 +824,11 @@ fn count_id(doc: &scraper::Html, id: &str) -> usize {
         .count()
 }
 
-fn html_by_id<'a>(doc: &'a scraper::Html, id: &str) -> Result<scraper::ElementRef<'a>, ()> {
+fn html_by_id<'a>(doc: &'a scraper::Html, id: &str) -> Option<scraper::ElementRef<'a>> {
     doc.root_element()
         .descendants()
         .filter_map(scraper::ElementRef::wrap)
         .find(|el| el.value().attr("id") == Some(id))
-        .ok_or(())
 }
 
 fn split_kind_heading(raw: &str) -> Option<(u32, PieceKind, Option<String>)> {
@@ -879,7 +904,7 @@ fn part_items(
     text: &str,
     part_start: usize,
     order: u32,
-) -> Result<Vec<PieceItem>, ()> {
+) -> Result<Vec<PieceItem>, HtmlCutError> {
     let mut items = Vec::new();
     for node in part.descendants() {
         let Some(el) = scraper::ElementRef::wrap(node) else {
@@ -893,22 +918,23 @@ fn part_items(
         if name != "pre" && raw.trim().is_empty() {
             continue;
         }
-        let position = u32::try_from(items.len() + 1).map_err(|_| ())?;
+        let position = u32::try_from(items.len() + 1).map_err(|_| HtmlCutError("part_items"))?;
         let expected = format!("{order}.0.{position}");
         if let Some(number) = el.value().attr("data-n")
             && number != expected
         {
-            return Err(());
+            return Err(HtmlCutError("item_number"));
         }
         let body = if name == "pre" {
             if el.value().attr("data-n") != Some(expected.as_str()) {
-                return Err(());
+                return Err(HtmlCutError("item_number"));
             }
             raw.trim().to_string()
         } else {
-            let body = strip_line_number(raw.trim(), order, position)?;
+            let body = strip_line_number(raw.trim(), order, position)
+                .ok_or(HtmlCutError("item_number"))?;
             if body.is_empty() {
-                return Err(());
+                return Err(HtmlCutError("item_empty"));
             }
             body
         };
@@ -926,14 +952,11 @@ fn part_items(
 }
 
 /// Drops a leading `N.0.M` and the one space or newline after it.
-fn strip_line_number(body: &str, order: u32, position: u32) -> Result<String, ()> {
+fn strip_line_number(body: &str, order: u32, position: u32) -> Option<String> {
     let prefix = format!("{order}.0.{position}");
-    let rest = body.trim_start().strip_prefix(&prefix).ok_or(())?;
-    let rest = rest
-        .strip_prefix(' ')
-        .or_else(|| rest.strip_prefix('\n'))
-        .ok_or(())?;
-    Ok(rest.trim().to_string())
+    let rest = body.trim_start().strip_prefix(&prefix)?;
+    let rest = rest.strip_prefix(' ').or_else(|| rest.strip_prefix('\n'))?;
+    Some(rest.trim().to_string())
 }
 
 fn is_item_tag(name: &str) -> bool {
@@ -1304,6 +1327,65 @@ mod tests {
     fn html_index_rejects_markdown_without_an_index() {
         let markdown = "# Hello\n\nA paragraph.\n";
         assert!(cut_html_index(markdown).is_err());
+    }
+
+    #[test]
+    fn cut_html_index_names_the_first_rule_that_failed() {
+        let nav = |links: &str| format!(r##"<nav id="index"><ul>{links}</ul></nav>"##);
+        let a = r##"<li><a href="#a">1.0.0 [statement] A</a></li>"##;
+        let b = r##"<li><a href="#b">2.0.0 [statement] B</a></li>"##;
+        let sec = |id: &str, class: &str, n: u32| {
+            format!(r##"<section id="{id}" class="{class}"><p>{n}.0.1 Line.</p></section>"##)
+        };
+        let reason = |html: String| cut_html_index(&html).unwrap_err().as_str();
+
+        let two = format!("{}{}{}", nav(a), nav(a), sec("a", "statement", 1));
+        assert_eq!(reason(two), "index_count");
+        assert_eq!(reason("<p>no index</p>".into()), "index_count");
+
+        let no_href = format!(
+            "{}{}",
+            nav("<li><a>1.0.0 [statement] A</a></li>"),
+            sec("a", "statement", 1)
+        );
+        assert_eq!(reason(no_href), "link_without_href");
+
+        let bad_href = format!(
+            "{}{}",
+            nav(r##"<li><a href="a">1.0.0 [statement] A</a></li>"##),
+            sec("a", "statement", 1)
+        );
+        assert_eq!(reason(bad_href), "href_not_fragment");
+
+        let unnumbered = format!(
+            "{}{}",
+            nav(r##"<li><a href="#a">Overview</a></li>"##),
+            sec("a", "statement", 1)
+        );
+        assert_eq!(reason(unnumbered), "link_not_numbered");
+
+        let out_of_order = format!(
+            "{}{}",
+            nav(&format!("{b}{a}")),
+            format!("{}{}", sec("a", "statement", 1), sec("b", "statement", 2))
+        );
+        assert_eq!(reason(out_of_order), "numbering_out_of_order");
+
+        let wrong_class = format!("{}{}", nav(a), sec("a", "code", 1));
+        assert_eq!(reason(wrong_class), "class_not_kind");
+
+        let missing = format!("{}{}", nav(&format!("{a}{b}")), sec("a", "statement", 1));
+        assert_eq!(reason(missing), "part_missing");
+
+        let bad_item = format!(
+            "{}{}",
+            nav(a),
+            r##"<section id="a" class="statement"><p>no number</p></section>"##
+        );
+        assert_eq!(reason(bad_item), "item_number");
+
+        let no_links = nav("");
+        assert_eq!(reason(no_links), "no_parts");
     }
 
     #[test]
