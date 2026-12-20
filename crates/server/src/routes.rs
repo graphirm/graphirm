@@ -223,6 +223,7 @@ pub fn create_router(state: AppState) -> Router {
         )
         .route("/api/knowledge/pinned", get(list_pinned_knowledge))
         .route("/api/knowledge/search", get(search_knowledge))
+        .route("/api/pieces/search", get(search_pieces))
         .route("/api/knowledge/list", get(list_knowledge))
         .route("/api/interactions/{id}/edit", patch(patch_interaction_edit))
         .route(
@@ -1739,6 +1740,50 @@ async fn search_knowledge(
     .map_err(ServerError::Graph)?;
 
     Ok(Json(nodes))
+}
+
+/// `GET /api/pieces/search?q=...&kind=...&limit=...` — keyword search over reply pieces.
+///
+/// Reply pieces are the `reply_part` (text = heading) and `reply_line` (text = line) Content
+/// nodes. Case-insensitive substring match on the text, newest first
+/// (`GraphStore::search_reply_pieces`). Only parts carry a kind, so `kind` matches a part's own
+/// kind or, for a line, the kind of the part that contains it. A blank `q` is a 400; `limit` is
+/// capped at [`crate::types::MAX_SEARCH_LIMIT`]. Same API-key treatment as every other route.
+async fn search_pieces(
+    State(state): State<AppState>,
+    Query(query): Query<crate::types::SearchPiecesQuery>,
+) -> Result<Json<Vec<crate::types::PieceSearchResult>>, ServerError> {
+    let q = query.q.trim().to_string();
+    if q.is_empty() {
+        return Err(ServerError::BadRequest("q must not be blank".to_string()));
+    }
+    let limit = query.limit.min(crate::types::MAX_SEARCH_LIMIT);
+    let kind = query.kind;
+
+    let graph = state.graph.clone();
+    let hits =
+        tokio::task::spawn_blocking(move || graph.search_reply_pieces(&q, kind.as_deref(), limit))
+            .await
+            .map_err(|e| ServerError::Internal(e.to_string()))?
+            .map_err(ServerError::Graph)?;
+
+    let results = hits
+        .into_iter()
+        .filter_map(|hit| {
+            let NodeType::Content(cd) = hit.node.node_type else {
+                return None;
+            };
+            Some(crate::types::PieceSearchResult {
+                id: hit.node.id.0,
+                content_type: cd.content_type,
+                kind: hit.kind,
+                text: cd.body,
+                reply_id: hit.reply_id.map(|r| r.0),
+                created_at: hit.node.created_at,
+            })
+        })
+        .collect();
+    Ok(Json(results))
 }
 
 /// `GET /api/knowledge/list?limit=...` — every Knowledge node, newest first, session-independent.
@@ -3980,6 +4025,201 @@ mod tests {
             search_get(app, "/api/knowledge/search?q=retry", Some("test-key")).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(entities(&nodes), vec!["retry-policy"]);
+    }
+
+    // ── GET /api/pieces/search ────────────────────────────────────────────────
+
+    /// Adds reply -> part (kind) -> line(s) with `Contains` edges; returns the reply id.
+    fn add_test_piece(
+        state: &AppState,
+        heading: &str,
+        kind: &str,
+        lines: &[&str],
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> NodeId {
+        let reply = add_test_content(state, "reply", "", at);
+        let mut part = GraphNode::new(NodeType::Content(ContentData {
+            content_type: "reply_part".to_string(),
+            path: None,
+            body: heading.to_string(),
+            language: None,
+        }));
+        part.metadata = serde_json::json!({ "kind": kind });
+        part.created_at = at;
+        let part_id = state.graph.add_node(part).unwrap();
+        state
+            .graph
+            .add_edge(GraphEdge::new(
+                EdgeType::Contains,
+                reply.clone(),
+                part_id.clone(),
+            ))
+            .unwrap();
+        for text in lines {
+            let line_id = add_test_content(state, "reply_line", text, at);
+            state
+                .graph
+                .add_edge(GraphEdge::new(EdgeType::Contains, part_id.clone(), line_id))
+                .unwrap();
+        }
+        reply
+    }
+
+    fn add_test_content(
+        state: &AppState,
+        content_type: &str,
+        body: &str,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> NodeId {
+        let mut node = GraphNode::new(NodeType::Content(ContentData {
+            content_type: content_type.to_string(),
+            path: None,
+            body: body.to_string(),
+            language: None,
+        }));
+        node.created_at = at;
+        state.graph.add_node(node).unwrap()
+    }
+
+    async fn pieces_get(
+        app: Router,
+        uri: &str,
+    ) -> (StatusCode, Vec<crate::types::PieceSearchResult>) {
+        let resp = app
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status();
+        let body = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
+            .await
+            .unwrap();
+        let items = if status == StatusCode::OK {
+            serde_json::from_slice(&body).unwrap()
+        } else {
+            vec![]
+        };
+        (status, items)
+    }
+
+    #[tokio::test]
+    async fn search_pieces_finds_by_text() {
+        let state = test_app_state();
+        let now = chrono::Utc::now();
+        let reply = add_test_piece(
+            &state,
+            "Test results",
+            "result",
+            &["3 of 120 FAILED", "all other lines passed"],
+            now,
+        );
+        // Not a reply piece: must never be returned.
+        add_test_content(&state, "file", "failed in a file", now);
+        let app = create_router(state);
+
+        let (status, items) = pieces_get(app.clone(), "/api/pieces/search?q=failed").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].content_type, "reply_line");
+        assert_eq!(items[0].text, "3 of 120 FAILED");
+        assert_eq!(items[0].kind.as_deref(), Some("result"));
+        assert_eq!(items[0].reply_id.as_deref(), Some(reply.0.as_str()));
+
+        let (_, items) = pieces_get(app.clone(), "/api/pieces/search?q=test%20RESULTS").await;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].content_type, "reply_part");
+        assert_eq!(items[0].reply_id.as_deref(), Some(reply.0.as_str()));
+
+        let (status, items) = pieces_get(app, "/api/pieces/search?q=nothing-like-this").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(items.is_empty());
+    }
+
+    #[tokio::test]
+    async fn search_pieces_filters_by_kind() {
+        let state = test_app_state();
+        let now = chrono::Utc::now();
+        add_test_piece(&state, "Build", "result", &["build ok"], now);
+        add_test_piece(&state, "Build plan", "plan", &["build next"], now);
+        let app = create_router(state);
+
+        let (_, items) = pieces_get(app.clone(), "/api/pieces/search?q=build").await;
+        assert_eq!(items.len(), 4);
+
+        let (_, items) = pieces_get(app.clone(), "/api/pieces/search?q=build&kind=plan").await;
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|i| i.kind.as_deref() == Some("plan")));
+
+        let (_, items) = pieces_get(app, "/api/pieces/search?q=build&kind=nope").await;
+        assert!(items.is_empty());
+    }
+
+    #[tokio::test]
+    async fn search_pieces_is_newest_first() {
+        let state = test_app_state();
+        let now = chrono::Utc::now();
+        for (i, name) in ["old", "middle", "new"].iter().enumerate() {
+            let at = now - chrono::Duration::minutes(10 - i as i64);
+            add_test_piece(&state, &format!("{name} topic"), "note", &[], at);
+        }
+        let app = create_router(state);
+
+        let (_, items) = pieces_get(app, "/api/pieces/search?q=topic").await;
+        let texts: Vec<_> = items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(texts, vec!["new topic", "middle topic", "old topic"]);
+    }
+
+    #[tokio::test]
+    async fn search_pieces_caps_limit() {
+        let state = test_app_state();
+        let now = chrono::Utc::now();
+        for i in 0..(crate::types::MAX_SEARCH_LIMIT + 5) {
+            add_test_piece(&state, &format!("part {i} topic"), "note", &[], now);
+        }
+        let app = create_router(state);
+
+        let (_, items) = pieces_get(app.clone(), "/api/pieces/search?q=topic&limit=1000").await;
+        assert_eq!(items.len(), crate::types::MAX_SEARCH_LIMIT);
+        let (_, items) = pieces_get(app.clone(), "/api/pieces/search?q=topic&limit=3").await;
+        assert_eq!(items.len(), 3);
+        let (_, items) = pieces_get(app, "/api/pieces/search?q=topic").await;
+        assert_eq!(items.len(), 20);
+    }
+
+    #[tokio::test]
+    async fn search_pieces_rejects_blank_query() {
+        let app = create_router(test_app_state());
+        for uri in [
+            "/api/pieces/search",
+            "/api/pieces/search?q=",
+            "/api/pieces/search?q=%20%20",
+        ] {
+            let (status, _) = pieces_get(app.clone(), uri).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn search_pieces_needs_the_api_key() {
+        let state = AppState {
+            api_key: "test-key".to_string(),
+            ..test_app_state()
+        };
+        add_test_piece(&state, "Retry", "note", &[], chrono::Utc::now());
+        let app = create_router(state);
+
+        let (status, _) = pieces_get(app.clone(), "/api/pieces/search?q=retry").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/pieces/search?q=retry")
+                    .header("authorization", "Bearer test-key")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
     }
 
     // ── GET /api/knowledge/list ───────────────────────────────────────────────

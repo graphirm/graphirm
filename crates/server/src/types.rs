@@ -466,6 +466,38 @@ fn default_search_limit() -> usize {
     20
 }
 
+/// Query parameters for `GET /api/pieces/search`.
+#[derive(Debug, Deserialize)]
+pub struct SearchPiecesQuery {
+    /// Words to look for in the piece text (case-insensitive). Must not be blank.
+    #[serde(default)]
+    pub q: String,
+    /// Only return pieces of exactly this kind (a line has its part's kind).
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Maximum number of results (default 20, capped at [`MAX_SEARCH_LIMIT`]).
+    #[serde(default = "default_search_limit")]
+    pub limit: usize,
+}
+
+/// One result of `GET /api/pieces/search`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PieceSearchResult {
+    /// Node id of the piece.
+    pub id: String,
+    /// `reply_part` or `reply_line`.
+    pub content_type: String,
+    /// Piece kind; for a line, the kind of its part. Absent when unknown.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub kind: Option<String>,
+    /// A part's heading, or a line's text.
+    pub text: String,
+    /// Node id of the reply the piece belongs to. Absent if the edges are missing.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub reply_id: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
 /// Most nodes one `GET /api/knowledge/list` call can return. Codeporate asks for 50 000.
 pub const MAX_LIST_LIMIT: usize = 50_000;
 

@@ -26,6 +26,17 @@ pub struct GraphStore {
 const NODE_CACHE_TTL: Duration = Duration::from_secs(60);
 const AGENT_NODES_CACHE_TTL: Duration = Duration::from_secs(30);
 
+/// One hit from [`GraphStore::search_reply_pieces`].
+#[derive(Debug, Clone)]
+pub struct ReplyPieceHit {
+    /// The `reply_part` or `reply_line` Content node.
+    pub node: GraphNode,
+    /// The part's kind (for a line, its parent part's kind), when known.
+    pub kind: Option<String>,
+    /// The reply node the piece belongs to, when the `Contains` chain is intact.
+    pub reply_id: Option<NodeId>,
+}
+
 impl GraphStore {
     pub fn open(path: &str) -> Result<Self, GraphError> {
         // Set WAL journal mode once on a single connection before the pool is built,
@@ -1166,6 +1177,114 @@ impl GraphStore {
                 metadata,
                 created_at,
                 updated_at,
+            });
+        }
+        Ok(results)
+    }
+
+    /// Keyword search over reply pieces: `Content` nodes of type `reply_part` and `reply_line`.
+    ///
+    /// Case-insensitive substring match of `query` against the node body (a part's body is its
+    /// heading, a line's body is its text), newest first by `created_at`, at most `limit` hits.
+    ///
+    /// Only parts carry a `kind` (in `metadata["kind"]`). A line's kind is the kind of its parent
+    /// part (the part that `Contains` it). `kind`, when `Some`, keeps only hits whose (own or
+    /// parent) kind equals it. `reply_id` is the reply the piece belongs to: the parent of a part,
+    /// or the grandparent of a line, found through `Contains` edges.
+    pub fn search_reply_pieces(
+        &self,
+        query: &str,
+        kind: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<ReplyPieceHit>, GraphError> {
+        let conn = self.pool.get()?;
+        let query_lower = query.to_lowercase();
+
+        // The one Contains parent of a node: (id, metadata). None for a root or orphan.
+        let parent_of = |id: &str| -> Result<Option<(String, serde_json::Value)>, GraphError> {
+            let mut stmt = conn.prepare_cached(
+                "SELECT p.id, p.metadata FROM edges e JOIN nodes p ON p.id = e.source_id \
+                 WHERE e.target_id = ?1 AND e.edge_type = ?2 LIMIT 1",
+            )?;
+            let mut rows = stmt.query(params![id, EdgeType::Contains.as_str()])?;
+            match rows.next()? {
+                Some(row) => {
+                    let pid: String = row.get(0)?;
+                    let meta: String = row.get(1)?;
+                    let meta = serde_json::from_str(&meta)
+                        .unwrap_or(serde_json::Value::Object(Default::default()));
+                    Ok(Some((pid, meta)))
+                }
+                None => Ok(None),
+            }
+        };
+        let kind_of = |meta: &serde_json::Value| {
+            meta.get("kind")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        };
+
+        let mut stmt = conn.prepare(
+            "SELECT id, data, metadata, created_at, updated_at FROM nodes \
+             WHERE node_type = 'content' \
+               AND json_extract(data, '$.content_type') IN ('reply_part', 'reply_line') \
+             ORDER BY created_at DESC",
+        )?;
+        let mut rows = stmt.query([])?;
+
+        let mut results = Vec::new();
+        while results.len() < limit {
+            let Some(row) = rows.next()? else { break };
+            let id_str: String = row.get(0)?;
+            let data: String = row.get(1)?;
+            let meta_str: String = row.get(2)?;
+            let created_at_str: String = row.get(3)?;
+            let updated_at_str: String = row.get(4)?;
+
+            let node_type_val: NodeType = serde_json::from_str(&data)?;
+            let NodeType::Content(ref cd) = node_type_val else {
+                continue;
+            };
+            if !cd.body.to_lowercase().contains(&query_lower) {
+                continue;
+            }
+
+            let metadata: serde_json::Value = serde_json::from_str(&meta_str)
+                .unwrap_or(serde_json::Value::Object(Default::default()));
+            let parent = parent_of(&id_str)?;
+            let (piece_kind, reply_id) = if cd.content_type == "reply_part" {
+                (kind_of(&metadata), parent.map(|(pid, _)| pid))
+            } else {
+                match parent {
+                    Some((part_id, part_meta)) => (
+                        kind_of(&part_meta),
+                        parent_of(&part_id)?.map(|(rid, _)| rid),
+                    ),
+                    None => (None, None),
+                }
+            };
+            if let Some(k) = kind
+                && piece_kind.as_deref() != Some(k)
+            {
+                continue;
+            }
+
+            let created_at = chrono::DateTime::parse_from_rfc3339(&created_at_str)
+                .map(|dt| dt.with_timezone(&chrono::Utc))
+                .unwrap_or_else(|_| chrono::Utc::now());
+            let updated_at = chrono::DateTime::parse_from_rfc3339(&updated_at_str)
+                .map(|dt| dt.with_timezone(&chrono::Utc))
+                .unwrap_or_else(|_| chrono::Utc::now());
+            results.push(ReplyPieceHit {
+                node: GraphNode {
+                    id: NodeId(id_str),
+                    node_type: node_type_val,
+                    metadata,
+                    created_at,
+                    updated_at,
+                },
+                kind: piece_kind,
+                reply_id: reply_id.map(NodeId),
             });
         }
         Ok(results)
