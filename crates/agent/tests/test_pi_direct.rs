@@ -137,3 +137,119 @@ async fn no_pi_no_task_and_bad_config_refused() {
             .is_err()
     );
 }
+
+/// A fixture where Pi edits `A` with its edit tool and runs one bash call.
+fn edit_fixture(dir: &std::path::Path) -> String {
+    let lines = [
+        r#"{"type":"session","version":3,"id":"s1","timestamp":"2026-01-01T00:00:00Z","cwd":"/w"}"#,
+        r#"{"type":"agent_start"}"#,
+        r#"{"type":"tool_execution_start","toolCallId":"c1","toolName":"edit","args":{"path":"./A","edits":[]}}"#,
+        r#"{"type":"tool_execution_end","toolCallId":"c1","toolName":"edit","result":{"content":[{"type":"text","text":"ok"}]},"isError":false}"#,
+        r#"{"type":"tool_execution_start","toolCallId":"c2","toolName":"bash","args":{"command":"echo b > B"}}"#,
+        r#"{"type":"tool_execution_end","toolCallId":"c2","toolName":"bash","result":{"content":[{"type":"text","text":""}]},"isError":false}"#,
+        r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"stopReason":"stop"}}"#,
+        r#"{"type":"agent_end","messages":[]}"#,
+    ];
+    let path = dir.join("fixture.jsonl");
+    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+    path.display().to_string()
+}
+
+fn git_ok(dir: &std::path::Path, args: &[&str]) {
+    let st = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .expect("git");
+    assert!(st.success(), "git {args:?}");
+}
+
+fn file_nodes(graph: &GraphStore, from: &NodeId) -> Vec<(String, GraphNode)> {
+    out(graph, from, EdgeType::Modifies)
+        .into_iter()
+        .filter_map(|n| match &n.node_type {
+            NodeType::Content(c) if c.content_type == "file" => {
+                Some((c.path.clone().unwrap_or_default(), n.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_try_records_files_it_changed_through_git_and_edit_calls() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let work = tempfile::TempDir::new().unwrap();
+    let w = work.path();
+    git_ok(w, &["init", "-q"]);
+    std::fs::write(w.join("A"), "one\n").unwrap();
+    git_ok(w, &["add", "A"]);
+    git_ok(w, &["commit", "-q", "-m", "init"]);
+    let graph = store(&dir);
+    // The fake's shell step stands in for Pi's edit tool (A) and its shell (B, .pi).
+    let shell = "echo two > A; echo b > B; mkdir -p .pi; echo x > .pi/state";
+    let fixture = edit_fixture(dir.path());
+    let run = run_pi_direct(
+        graph.clone(),
+        w,
+        fake_pi(&[("FAKE_PI_FIXTURE", &fixture), ("FAKE_PI_SHELL", shell)]),
+        "change files",
+        None,
+    )
+    .await
+    .expect("run");
+    assert!(run.ok, "{run:?}");
+    let task = NodeId(run.task_id.clone().expect("task"));
+
+    let files = file_nodes(&graph, &task);
+    let mut paths: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
+    paths.sort();
+    assert_eq!(
+        paths,
+        vec![
+            w.join("A").display().to_string(),
+            w.join("B").display().to_string()
+        ],
+        "only A and B; nothing under .pi"
+    );
+    let node = |name: &str| {
+        let want = w.join(name).display().to_string();
+        files.iter().find(|(p, _)| *p == want).unwrap().1.clone()
+    };
+    assert_eq!(node("A").metadata["change"], "modified");
+    assert_eq!(node("B").metadata["change"], "added");
+    assert_eq!(node("B").metadata["source"], "git");
+
+    // The edit call modifies A and only A.
+    let agent = &out(&graph, &task, EdgeType::SpawnedBy)[0];
+    let calls: Vec<GraphNode> = out(&graph, &agent.id, EdgeType::Produces)
+        .into_iter()
+        .filter(|n| matches!(&n.node_type, NodeType::Interaction(i) if i.role == "tool"))
+        .collect();
+    let by_tool = |t: &str| calls.iter().find(|n| n.metadata["tool_name"] == t).unwrap();
+    let edit_targets = out(&graph, &by_tool("edit").id, EdgeType::Modifies);
+    assert_eq!(edit_targets.len(), 1);
+    assert_eq!(edit_targets[0].id, node("A").id);
+    assert!(out(&graph, &by_tool("bash").id, EdgeType::Modifies).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_that_is_not_a_git_checkout_runs_and_records_no_files() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let work = tempfile::TempDir::new().unwrap();
+    let graph = store(&dir);
+    let run = run_pi_direct(
+        graph.clone(),
+        work.path(),
+        fake_pi(&[("FAKE_PI_SHELL", "echo b > B")]),
+        "x",
+        None,
+    )
+    .await
+    .expect("run");
+    assert!(run.ok, "{run:?}");
+    let task = graph.get_node(&NodeId(run.task_id.expect("task"))).unwrap();
+    assert!(file_nodes(&graph, &task.id).is_empty());
+    assert_eq!(task.metadata["file_changes"], "unavailable");
+}
