@@ -28,6 +28,8 @@
 #   FAKE_PI_CHILD_HOLDS_STDOUT
 #                     1 → the sleep child inherits stdout/stderr, so the pipes
 #                     stay open after this script exits (post-exit grace test)
+#   FAKE_PI_SHELL     shell command run (sh -c) in the current folder before the replay,
+#                     standing in for Pi's shell commands (file-change tests)
 #   FAKE_PI_ENV_DUMP  path → write `export -p` there (env policy test)
 #
 # When the task (first positional after `--`) starts with `@`, the byte length
@@ -55,6 +57,7 @@ fi
 if [ -n "${FAKE_PI_ENV_DUMP:-}" ]; then
   export -p > "$FAKE_PI_ENV_DUMP"
 fi
+[ -n "${FAKE_PI_SHELL:-}" ] && sh -c "$FAKE_PI_SHELL"
 if [ "${task:0:1}" = "@" ]; then
   task_file=${task#@}
   if [ -f "$task_file" ]; then

@@ -12,11 +12,11 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU32;
 use std::time::Duration;
 
-use graphirm_graph::GraphStore;
 use graphirm_graph::edges::{EdgeType, GraphEdge};
 use graphirm_graph::nodes::{
     AgentData, ContentData, GraphNode, InteractionData, NodeId, NodeType, TaskStatus,
 };
+use graphirm_graph::{Direction, GraphStore};
 use graphirm_tools::{Tool, ToolContext, ToolError};
 use serde::Serialize;
 use serde_json::json;
@@ -121,6 +121,7 @@ async fn delegate_once(
         auto_link_write_to_planning: false,
         event_sink: None,
     };
+    let before = git_tree(workdir).await;
     let mut args = json!({ "task": task });
     if let Some(t) = timeout {
         args["timeout_seconds"] = json!(t.as_secs().max(1));
@@ -131,6 +132,12 @@ async fn delegate_once(
     let task_id = delegated_tasks(graph, director_id)?
         .into_iter()
         .find(|id| !earlier.contains(id));
+    if let Some(id) = &task_id {
+        let after = git_tree(workdir).await;
+        if let Err(e) = record_file_changes(graph, id, workdir, before, after).await {
+            tracing::warn!(task_id = %id, error = %e, "could not record file changes");
+        }
+    }
     let completed = match &task_id {
         Some(id) => matches!(
             graph.get_node(id)?.node_type,
@@ -148,6 +155,180 @@ async fn delegate_once(
         ok,
         summary,
     })
+}
+
+/// Most changed paths recorded for one try.
+const MAX_CHANGED_PATHS: usize = 500;
+/// Path components whose files are never recorded as changes.
+const IGNORED_COMPONENTS: &[&str] = &[".pi", ".graphirm", "__pycache__"];
+
+/// The work folder as a git tree id, taken through a temporary index so the real index and HEAD
+/// stay as they are. Includes untracked files that are not ignored. `Err` says why not.
+async fn git_tree(workdir: &Path) -> Result<String, String> {
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let index = std::env::temp_dir().join(format!(
+        "graphirm-index-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let result = git_tree_with(workdir, &index).await;
+    let _ = std::fs::remove_file(&index);
+    result
+}
+
+async fn git_tree_with(workdir: &Path, index: &Path) -> Result<String, String> {
+    if git(workdir, None, &["rev-parse", "--is-inside-work-tree"])
+        .await
+        .is_err()
+    {
+        return Err("not a git checkout".to_string());
+    }
+    if git(workdir, None, &["rev-parse", "--verify", "-q", "HEAD"])
+        .await
+        .is_ok()
+    {
+        git(workdir, Some(index), &["read-tree", "HEAD"]).await?;
+    }
+    git(workdir, Some(index), &["add", "-A"]).await?;
+    Ok(git(workdir, Some(index), &["write-tree"])
+        .await?
+        .trim()
+        .to_string())
+}
+
+async fn git(workdir: &Path, index: Option<&Path>, args: &[&str]) -> Result<String, String> {
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.args(args)
+        .current_dir(workdir)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    if let Some(index) = index {
+        cmd.env("GIT_INDEX_FILE", index);
+    }
+    let out = cmd
+        .output()
+        .await
+        .map_err(|e| format!("git did not start: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("git {} failed: {}", args[0], err.trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Paths that differ between two trees, relative to the work folder, as `(change, path)`.
+async fn changed_paths(
+    workdir: &Path,
+    before: &str,
+    after: &str,
+) -> Result<Vec<(&'static str, String)>, String> {
+    let raw = git(
+        workdir,
+        None,
+        &[
+            "diff-tree",
+            "-r",
+            "-z",
+            "--name-status",
+            "--no-renames",
+            "--relative",
+            before,
+            after,
+        ],
+    )
+    .await?;
+    let mut parts = raw.split('\0');
+    let mut out = Vec::new();
+    while let (Some(status), Some(path)) = (parts.next(), parts.next()) {
+        let change = match status {
+            "A" => "added",
+            "D" => "deleted",
+            _ => "modified",
+        };
+        let ignored = path.split('/').any(|c| IGNORED_COMPONENTS.contains(&c));
+        if !ignored {
+            out.push((change, path.to_string()));
+        }
+    }
+    Ok(out)
+}
+
+/// Lexically cleaned `path` (no `.` parts), absolute against `workdir`.
+fn resolve_in(workdir: &Path, path: &str) -> std::path::PathBuf {
+    let joined = workdir.join(path);
+    joined
+        .components()
+        .filter(|c| !matches!(c, std::path::Component::CurDir))
+        .collect()
+}
+
+/// Writes a `file` Content node per path changed during the try, with `Modifies` from the try's
+/// Task and from every edit/write call of the try that names the path. When git cannot say what
+/// changed, records nothing and notes why on the Task.
+async fn record_file_changes(
+    graph: &GraphStore,
+    task_id: &NodeId,
+    workdir: &Path,
+    before: Result<String, String>,
+    after: Result<String, String>,
+) -> Result<(), AgentError> {
+    let changes = match (before, after) {
+        (Ok(b), Ok(a)) if b == a => Ok(Vec::new()),
+        (Ok(b), Ok(a)) => changed_paths(workdir, &b, &a).await,
+        (Err(e), _) | (_, Err(e)) => Err(e),
+    };
+    let mut task = graph.get_node(task_id)?;
+    let mut changes = match changes {
+        Ok(c) => c,
+        Err(reason) => {
+            task.metadata["file_changes"] = json!("unavailable");
+            task.metadata["file_changes_reason"] = json!(reason);
+            graph.update_node(task_id, task)?;
+            return Ok(());
+        }
+    };
+    if changes.len() > MAX_CHANGED_PATHS {
+        task.metadata["file_changes_truncated"] = json!(changes.len());
+        changes.truncate(MAX_CHANGED_PATHS);
+        graph.update_node(task_id, task)?;
+    }
+    // Absolute, so stored paths are absolute and call paths compare equal to git's.
+    let root = std::fs::canonicalize(workdir).unwrap_or_else(|_| workdir.to_path_buf());
+    // Pi's edit/write calls of this try, by the file they name.
+    let mut calls: Vec<(std::path::PathBuf, NodeId)> = Vec::new();
+    for agent in graph.neighbors(task_id, Some(EdgeType::SpawnedBy), Direction::Outgoing)? {
+        for node in graph.neighbors(&agent.id, Some(EdgeType::Produces), Direction::Outgoing)? {
+            if let Some(p) = node.metadata.get("path").and_then(|p| p.as_str()) {
+                calls.push((resolve_in(&root, p), node.id));
+            }
+        }
+    }
+    for (change, rel) in changes {
+        let full = resolve_in(&root, &rel);
+        let mut node = GraphNode::new(NodeType::Content(ContentData {
+            content_type: "file".to_string(),
+            path: Some(full.to_string_lossy().to_string()),
+            body: String::new(),
+            language: None,
+        }));
+        node.metadata = json!({ "change": change, "source": "git" });
+        let file_id = graph.add_node(node)?;
+        graph.add_edge(GraphEdge::new(
+            EdgeType::Modifies,
+            task_id.clone(),
+            file_id.clone(),
+        ))?;
+        for (path, call) in &calls {
+            if *path == full {
+                graph.add_edge(GraphEdge::new(
+                    EdgeType::Modifies,
+                    call.clone(),
+                    file_id.clone(),
+                ))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn delegated_tasks(graph: &GraphStore, director: &NodeId) -> Result<Vec<NodeId>, AgentError> {

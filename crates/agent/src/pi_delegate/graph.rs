@@ -262,6 +262,12 @@ impl PiRun {
         meta.insert("tool_name".into(), json!(call.tool_name));
         meta.insert("is_error".into(), json!(call.is_error));
         meta.insert("arguments".into(), json!(compact_args(call.args)));
+        // The path an edit/write call names; `arguments` is truncated, so keep it whole.
+        if matches!(call.tool_name, "edit" | "write")
+            && let Some(path) = call.args.get("path").and_then(|p| p.as_str())
+        {
+            meta.insert("path".into(), json!(path));
+        }
         if let Some(judge) = call.hitl_judge {
             meta.insert("hitl_judge".into(), judge);
         }
