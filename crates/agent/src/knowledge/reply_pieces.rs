@@ -6,9 +6,12 @@
 use graphirm_graph::edges::{EdgeType, GraphEdge};
 use graphirm_graph::nodes::{ContentData, GraphNode, NodeId, NodeType};
 use graphirm_graph::{Direction, GraphStore};
+use std::path::PathBuf;
+
 use serde_json::json;
 
 use crate::error::AgentError;
+use crate::pi_delegate::direct::resolve_in;
 use crate::pi_delegate::pieces::{
     HTML_INDEX_SHAPE_VERSION, PIECE_BASELINE_VERSION, PIECE_PARSER_VERSION, Piece, PieceItem,
     cut_html_index, structure_segment,
@@ -89,6 +92,54 @@ pub fn record_reply_pieces(
     text: &str,
     narration: bool,
 ) -> Result<PiecesSource, AgentError> {
+    record_reply_pieces_with(graph, parent, text, narration, None)
+}
+
+/// The tool calls of one Pi run, for resolving `file:` and `tool:` sources.
+#[derive(Debug, Default, Clone)]
+pub struct PiSources {
+    /// `(tool_name, path the call names, call node)` in recording order.
+    pub calls: Vec<(String, Option<PathBuf>, NodeId)>,
+    /// The Pi run's work folder, which relative paths resolve against.
+    pub workdir: PathBuf,
+}
+
+impl PiSources {
+    /// The newest call matching `src` (`file:<path>` or `tool:<name>`); `None`
+    /// when the source is of another kind or no call matches.
+    fn find(&self, src: &str) -> Option<&NodeId> {
+        if let Some(path) = src.strip_prefix("file:") {
+            let want = resolve_in(&self.workdir, path.trim());
+            self.calls
+                .iter()
+                .rev()
+                .find(|(tool, p, _)| {
+                    matches!(tool.as_str(), "read" | "edit" | "write") && p.as_ref() == Some(&want)
+                })
+                .map(|(_, _, id)| id)
+        } else if let Some(name) = src.strip_prefix("tool:") {
+            let name = name.trim();
+            self.calls
+                .iter()
+                .rev()
+                .find(|(tool, _, _)| tool == name)
+                .map(|(_, _, id)| id)
+        } else {
+            None
+        }
+    }
+}
+
+/// [`record_reply_pieces`] for a Pi reply: `sources` lets `file:` and `tool:`
+/// citations resolve to the run's tool-call nodes. With `None` they are not
+/// citations (the loop's behaviour).
+pub fn record_reply_pieces_with(
+    graph: &GraphStore,
+    parent: &NodeId,
+    text: &str,
+    narration: bool,
+    sources: Option<&PiSources>,
+) -> Result<PiecesSource, AgentError> {
     let mut cut_error = None;
     let (pieces, source) = match cut_html_index(text) {
         Ok(pieces) if !pieces.is_empty() => (pieces, PiecesSource::Html),
@@ -108,7 +159,7 @@ pub fn record_reply_pieces(
             (segment.pieces, source)
         }
     };
-    let citations = match write_pieces(graph, parent, text, &pieces, Some(source)) {
+    let citations = match write_pieces(graph, parent, text, &pieces, Some(source), sources) {
         Ok(citations) => citations,
         Err(e) => {
             // Some parts may be written; say so on the reply instead of leaving it unstamped.
@@ -139,7 +190,7 @@ struct CitationCounts {
 
 /// What a line's `data-src` says about an earlier reply part.
 enum Citation {
-    /// Not a citation: no `data-src`, or one like `file:…` / `tool:…`.
+    /// Not a citation: no `data-src`, or one like `file:…` / `tool:…` outside a Pi reply.
     None,
     Resolved(NodeId),
     Unresolved,
@@ -151,10 +202,21 @@ fn is_reply_part(node: &GraphNode) -> bool {
 
 /// `part:<part id>` or `reply:<reply id>#<N>`, checked against the graph: the
 /// target must exist and be a `reply_part`.
-fn resolve_citation(graph: &GraphStore, src: Option<&str>) -> Result<Citation, AgentError> {
+fn resolve_citation(
+    graph: &GraphStore,
+    src: Option<&str>,
+    sources: Option<&PiSources>,
+) -> Result<Citation, AgentError> {
     let Some(src) = src.map(str::trim) else {
         return Ok(Citation::None);
     };
+    if let Some(sources) = sources
+        && (src.starts_with("file:") || src.starts_with("tool:"))
+    {
+        return Ok(sources
+            .find(src)
+            .map_or(Citation::Unresolved, |id| Citation::Resolved(id.clone())));
+    }
     let found = if let Some(id) = src.strip_prefix("part:") {
         graph
             .get_node(&NodeId(id.trim().to_string()))
@@ -196,6 +258,7 @@ fn write_pieces(
     text: &str,
     pieces: &[Piece],
     source: Option<PiecesSource>,
+    sources: Option<&PiSources>,
 ) -> Result<CitationCounts, AgentError> {
     let mut citations = CitationCounts::default();
     for piece in pieces {
@@ -226,7 +289,7 @@ fn write_pieces(
         };
         for item in items {
             let citation = match source {
-                Some(_) => resolve_citation(graph, item.src.as_deref())?,
+                Some(_) => resolve_citation(graph, item.src.as_deref(), sources)?,
                 None => Citation::None,
             };
             let mut line = line_node(item);

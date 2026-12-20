@@ -51,7 +51,8 @@ use serde_json::{Map, Value, json};
 
 use crate::error::AgentError;
 use crate::hitl_judge::MAX_ARGS_CHARS;
-use crate::knowledge::reply_pieces::record_reply_pieces;
+use crate::knowledge::reply_pieces::{PiSources, record_reply_pieces_with};
+use crate::pi_delegate::direct::resolve_in;
 
 /// Discriminator stored as `metadata.executor` on every node this module writes.
 pub const PI_EXECUTOR: &str = "pi";
@@ -162,6 +163,8 @@ pub struct PiRun {
     started: Instant,
     max_result_chars: usize,
     finished: bool,
+    /// Work folder and tool calls so far, for resolving `file:` / `tool:` citations.
+    sources: PiSources,
 }
 
 impl PiRun {
@@ -223,6 +226,10 @@ impl PiRun {
             started: Instant::now(),
             max_result_chars,
             finished: false,
+            sources: PiSources {
+                calls: Vec::new(),
+                workdir: ctx.working_dir.clone(),
+            },
         })
     }
 
@@ -262,8 +269,8 @@ impl PiRun {
         meta.insert("tool_name".into(), json!(call.tool_name));
         meta.insert("is_error".into(), json!(call.is_error));
         meta.insert("arguments".into(), json!(compact_args(call.args)));
-        // The path an edit/write call names; `arguments` is truncated, so keep it whole.
-        if matches!(call.tool_name, "edit" | "write")
+        // The path a read/edit/write call names; `arguments` is truncated, so keep it whole.
+        if matches!(call.tool_name, "read" | "edit" | "write")
             && let Some(path) = call.args.get("path").and_then(|p| p.as_str())
         {
             meta.insert("path".into(), json!(path));
@@ -279,7 +286,15 @@ impl PiRun {
         }));
         node.metadata = Value::Object(meta);
 
+        let path = node
+            .metadata
+            .get("path")
+            .and_then(|p| p.as_str())
+            .map(|p| resolve_in(&self.sources.workdir, p));
         let id = self.persist_interaction(node).await?;
+        self.sources
+            .calls
+            .push((call.tool_name.to_string(), path, id.clone()));
         self.tool_calls += 1;
         Ok(id)
     }
@@ -319,8 +334,11 @@ impl PiRun {
             let g = self.graph.clone();
             let parent = id.clone();
             let narration = !cut;
-            if let Err(e) =
-                run_blocking(move || record_reply_pieces(&g, &parent, &owned, narration)).await
+            let sources = self.sources.clone();
+            if let Err(e) = run_blocking(move || {
+                record_reply_pieces_with(&g, &parent, &owned, narration, Some(&sources))
+            })
+            .await
             {
                 tracing::warn!(error = %e, "pi reply pieces failed; message node kept");
             }
@@ -1355,6 +1373,95 @@ mod tests {
         assert_eq!(meta["pieces_source"], "markdown");
         assert!(meta.get("html_cut_error").is_none());
         assert!(!out(g, &msg, EdgeType::Contains).is_empty());
+    }
+
+    async fn call(run: &mut PiRun, tool: &'static str, path: Option<&str>) -> NodeId {
+        let args = match path {
+            Some(p) => json!({ "path": p }),
+            None => json!({ "command": "pytest" }),
+        };
+        run.record_tool_call(PiToolCall {
+            tool_call_id: "c",
+            tool_name: tool,
+            args: &args,
+            result_text: "ok",
+            is_error: false,
+            hitl_judge: None,
+        })
+        .await
+        .expect("call")
+    }
+
+    /// The reply's lines in order, each with the node its citation edge points to.
+    fn cited_lines(g: &GraphStore, reply: &NodeId) -> Vec<(GraphNode, Option<NodeId>)> {
+        let mut lines = Vec::new();
+        for part in out(g, reply, EdgeType::Contains) {
+            for line in out(g, &part.id, EdgeType::Contains) {
+                let target = out(g, &line.id, EdgeType::DerivedFrom)
+                    .into_iter()
+                    .next()
+                    .map(|n| n.id);
+                lines.push((line, target));
+            }
+        }
+        lines.sort_by_key(|(l, _)| l.metadata["start"].as_u64());
+        lines
+    }
+
+    const CITING_HTML: &str = r##"<nav id="index"><ul><li><a href="#p">1.0.0 [statement] Findings</a></li></ul></nav>
+<section id="p" class="statement"><h2>1.0.0 Findings</h2>
+<p data-n="1.0.1" data-src="file:src/a.py">1.0.1 First.</p>
+<p data-n="1.0.2" data-src="file:./src/a.py">1.0.2 Second.</p>
+<p data-n="1.0.3" data-src="tool:bash">1.0.3 Third.</p>
+<p data-n="1.0.4" data-src="file:never.py">1.0.4 Fourth.</p></section>"##;
+
+    #[tokio::test]
+    async fn pi_file_and_tool_sources_cite_the_newest_matching_call() {
+        let ctx = make_ctx();
+        let mut run = begin(&ctx, 4000).await;
+        let g = &ctx.graph;
+        let old_read = call(&mut run, "read", Some("src/a.py")).await;
+        let read = call(&mut run, "read", Some("./src/a.py")).await;
+        let bash = call(&mut run, "bash", None).await;
+        let msg = run
+            .record_assistant_message(CITING_HTML, Some("stop"), None, true)
+            .await
+            .expect("assistant");
+        let lines = cited_lines(g, &msg);
+        assert_eq!(lines.len(), 4);
+        assert_ne!(old_read, read);
+        assert_eq!(lines[0].1.as_ref(), Some(&read));
+        assert_eq!(lines[1].1.as_ref(), Some(&read));
+        assert_eq!(lines[2].1.as_ref(), Some(&bash));
+        assert_eq!(lines[3].1, None);
+        assert_eq!(lines[3].0.metadata["citation_unresolved"], true);
+        let edge = g
+            .edges_for_node(&lines[0].0.id)
+            .expect("edges")
+            .into_iter()
+            .find(|e| e.edge_type == EdgeType::DerivedFrom && e.source == lines[0].0.id)
+            .expect("derived edge");
+        assert_eq!(edge.metadata["citation"], true);
+        assert_eq!(edge.metadata["src"], "file:src/a.py");
+        let (_, meta) = interaction_data(g, &msg);
+        assert_eq!(meta["citations_resolved"], 3);
+        assert_eq!(meta["citations_unresolved"], 1);
+    }
+
+    #[tokio::test]
+    async fn pi_file_source_matches_edit_and_write_but_not_other_tools() {
+        let ctx = make_ctx();
+        let mut run = begin(&ctx, 4000).await;
+        let g = &ctx.graph;
+        let write = call(&mut run, "write", Some("src/a.py")).await;
+        call(&mut run, "grep", Some("src/a.py")).await;
+        let msg = run
+            .record_assistant_message(CITING_HTML, Some("stop"), None, true)
+            .await
+            .expect("assistant");
+        let lines = cited_lines(g, &msg);
+        assert_eq!(lines[0].1.as_ref(), Some(&write));
+        assert_eq!(lines[2].1, None);
     }
 
     #[tokio::test]
