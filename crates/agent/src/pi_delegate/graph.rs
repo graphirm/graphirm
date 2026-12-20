@@ -51,7 +51,7 @@ use serde_json::{Map, Value, json};
 
 use crate::error::AgentError;
 use crate::hitl_judge::MAX_ARGS_CHARS;
-use crate::knowledge::reply_pieces::attach_html_pieces;
+use crate::knowledge::reply_pieces::record_reply_pieces;
 
 /// Discriminator stored as `metadata.executor` on every node this module writes.
 pub const PI_EXECUTOR: &str = "pi";
@@ -287,8 +287,10 @@ impl PiRun {
     /// Records an assistant message from Pi as `Interaction{role:"assistant"}`
     /// under the Pi Agent. `usage` (Pi's token accounting) is stored verbatim
     /// in metadata when given.
-    /// `cut` is true for a turn-ending message. Narration (`toolUse`) passes false
-    /// and stores the text with no piece nodes.
+    /// Every message with text gets pieces and `pieces_source`. `cut` is true for
+    /// a turn-ending message; narration (`toolUse`) passes false, so the markdown
+    /// fallback treats it as narration. A failed piece write is logged and never
+    /// loses the message node or fails the run.
     pub async fn record_assistant_message(
         &mut self,
         text: &str,
@@ -312,11 +314,16 @@ impl PiRun {
         node.metadata = Value::Object(meta);
 
         let id = self.persist_interaction(node).await?;
-        if cut {
+        if !text.trim().is_empty() {
             let owned = text.to_string();
             let g = self.graph.clone();
             let parent = id.clone();
-            run_blocking(move || attach_html_pieces(&g, &parent, &owned)).await?;
+            let narration = !cut;
+            if let Err(e) =
+                run_blocking(move || record_reply_pieces(&g, &parent, &owned, narration)).await
+            {
+                tracing::warn!(error = %e, "pi reply pieces failed; message node kept");
+            }
         }
         self.assistant_messages += 1;
         Ok(id)
@@ -991,7 +998,8 @@ mod tests {
         assert_eq!(meta["stop_reason"], "stop");
         assert_eq!(meta["usage"], usage);
         assert_eq!(meta["session_id"], run.pi_agent_id.to_string());
-        assert_eq!(meta["label"], "interaction_3_2_1");
+        // Stamping `pieces_source` updates the node, which bumps its label version.
+        assert_eq!(meta["label"], "interaction_3_2_2");
         let responds = out(g, &msg, EdgeType::RespondsTo);
         assert_eq!(responds.len(), 1);
         assert_eq!(responds[0].id, tool_node);
@@ -1292,20 +1300,77 @@ mod tests {
             .record_assistant_message(markdown, Some("stop"), None, true)
             .await
             .expect("markdown");
-        assert!(out(g, &plain, EdgeType::Contains).is_empty());
+        let (_, plain_meta) = interaction_data(g, &plain);
+        assert_eq!(plain_meta["pieces_source"], "markdown");
+        assert!(plain_meta.get("html_cut_error").is_none());
+        assert!(!out(g, &plain, EdgeType::Contains).is_empty());
 
         let narration = run
             .record_assistant_message(html, Some("toolUse"), None, false)
             .await
             .expect("narration");
-        assert!(
-            out(g, &narration, EdgeType::Contains).is_empty(),
-            "toolUse is not cut"
-        );
+        let (_, narration_meta) = interaction_data(g, &narration);
+        assert_eq!(narration_meta["pieces_source"], "html");
+        assert!(!out(g, &narration, EdgeType::Contains).is_empty());
 
         run.finish(PiRunFinish::completed("", Some(0)))
             .await
             .expect("finish");
+    }
+
+    #[tokio::test]
+    async fn malformed_html_final_reply_gets_markdown_pieces_and_a_reason() {
+        let ctx = make_ctx();
+        let mut run = begin(&ctx, 4000).await;
+        let g = &ctx.graph;
+        // The section class says `code` but the link says `statement`.
+        let html = r##"<nav id="index"><ul><li><a href="#p">1.0.0 [statement] Overview</a></li></ul></nav>
+<section id="p" class="code"><h2>1.0.0 Overview</h2><p>1.0.1 One sentence.</p></section>"##;
+        let msg = run
+            .record_assistant_message(html, Some("stop"), None, true)
+            .await
+            .expect("assistant");
+        let (data, meta) = interaction_data(g, &msg);
+        assert_eq!(data.content, html);
+        assert_eq!(meta["pieces_source"], "markdown");
+        assert_eq!(meta["html_cut_error"], "class_not_kind");
+        assert!(!out(g, &msg, EdgeType::Contains).is_empty());
+    }
+
+    #[tokio::test]
+    async fn narration_gets_pieces_without_a_cut_error() {
+        let ctx = make_ctx();
+        let mut run = begin(&ctx, 4000).await;
+        let g = &ctx.graph;
+        let msg = run
+            .record_assistant_message(
+                "Let me look at the file first.",
+                Some("toolUse"),
+                None,
+                false,
+            )
+            .await
+            .expect("narration");
+        let (_, meta) = interaction_data(g, &msg);
+        assert_eq!(meta["pieces_source"], "markdown");
+        assert!(meta.get("html_cut_error").is_none());
+        assert!(!out(g, &msg, EdgeType::Contains).is_empty());
+    }
+
+    #[tokio::test]
+    async fn well_formed_html_final_reply_is_cut_as_html_with_no_error() {
+        let ctx = make_ctx();
+        let mut run = begin(&ctx, 4000).await;
+        let g = &ctx.graph;
+        let html = r##"<nav id="index"><ul><li><a href="#p">1.0.0 [statement] Overview</a></li></ul></nav>
+<section id="p" class="statement"><h2>1.0.0 Overview</h2><p>1.0.1 One sentence.</p></section>"##;
+        let msg = run
+            .record_assistant_message(html, Some("stop"), None, true)
+            .await
+            .expect("assistant");
+        let (_, meta) = interaction_data(g, &msg);
+        assert_eq!(meta["pieces_source"], "html");
+        assert!(meta.get("html_cut_error").is_none());
     }
 
     #[tokio::test]

@@ -73,32 +73,32 @@ impl PiecesSource {
     }
 }
 
-/// A clean HTML index becomes `reply_part` and `reply_line` Content nodes.
-/// A failed cut leaves the reply as it was recorded. Used for Pi replies.
-pub fn attach_html_pieces(
-    graph: &GraphStore,
-    parent: &NodeId,
-    text: &str,
-) -> Result<(), AgentError> {
-    let Ok(pieces) = cut_html_index(text) else {
-        return Ok(());
-    };
-    write_pieces(graph, parent, text, &pieces, None).map(|_| ())
+/// A cheap check that the text attempted the HTML index format.
+fn tried_html_index(text: &str) -> bool {
+    text.contains("id=\"index\"") || text.contains("id='index'")
 }
 
 /// Cut any reply with text: the HTML index when the page is one, otherwise the
 /// markdown parser (`narration` for text written next to tool calls). Writes
 /// the pieces and stamps `pieces_source` on the reply node, so every reply
-/// records how it was cut.
+/// records how it was cut. When the text tried the HTML format and the cut
+/// failed, `html_cut_error` names the rule that failed.
 pub fn record_reply_pieces(
     graph: &GraphStore,
     parent: &NodeId,
     text: &str,
     narration: bool,
 ) -> Result<PiecesSource, AgentError> {
+    let mut cut_error = None;
     let (pieces, source) = match cut_html_index(text) {
         Ok(pieces) if !pieces.is_empty() => (pieces, PiecesSource::Html),
-        _ => {
+        failed => {
+            if tried_html_index(text) {
+                cut_error = Some(match failed {
+                    Err(e) => e.as_str(),
+                    Ok(_) => "no_parts",
+                });
+            }
             let segment = structure_segment(text, narration);
             let source = if segment.parsed {
                 PiecesSource::Markdown
@@ -121,6 +121,9 @@ pub fn record_reply_pieces(
     let mut node = graph.get_node(parent)?;
     node.metadata["pieces_source"] = json!(source.as_str());
     node.metadata["pieces_count"] = json!(pieces.len());
+    if let Some(reason) = cut_error {
+        node.metadata["html_cut_error"] = json!(reason);
+    }
     node.metadata["citations_resolved"] = json!(citations.resolved);
     node.metadata["citations_unresolved"] = json!(citations.unresolved);
     graph.update_node(parent, node)?;
@@ -493,28 +496,5 @@ mod tests {
         assert!(line.metadata.get("citation_unresolved").is_none());
         assert_eq!(node.metadata["citations_resolved"], 0);
         assert_eq!(node.metadata["citations_unresolved"], 0);
-    }
-
-    #[test]
-    fn pi_replies_are_not_checked_for_citations() {
-        let graph = GraphStore::open_memory().unwrap();
-        let page = citing_page("part:no-such-node");
-        let id = reply(&graph, &page);
-        attach_html_pieces(&graph, &id, &page).unwrap();
-        let part = children(&graph, &id).remove(0);
-        let line = children(&graph, &part.id).remove(0);
-        assert!(line.metadata.get("citation_unresolved").is_none());
-    }
-
-    #[test]
-    fn pi_html_pieces_keep_their_metadata_and_skip_plain_text() {
-        let graph = GraphStore::open_memory().unwrap();
-        let id = reply(&graph, HTML);
-        attach_html_pieces(&graph, &id, HTML).unwrap();
-        let parts = children(&graph, &id);
-        assert!(parts[0].metadata.get("pieces_source").is_none());
-        let plain = reply(&graph, "plain");
-        attach_html_pieces(&graph, &plain, "plain").unwrap();
-        assert!(children(&graph, &plain).is_empty());
     }
 }
