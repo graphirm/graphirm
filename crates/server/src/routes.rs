@@ -23,8 +23,10 @@ use tower_http::trace::TraceLayer;
 use graphirm_agent::knowledge::memory::MemoryRetriever;
 use graphirm_agent::workspace::sanitize_workspace_name;
 use graphirm_agent::{AgentConfig, EventBus, HitlDecision, HitlGate, Session, run_agent_loop};
-use graphirm_graph::nodes::ContentData;
-use graphirm_graph::{Direction, EdgeType, GraphEdge, GraphNode, NodeId, NodeType, TaskStatus};
+use graphirm_graph::nodes::{AgentData, ContentData};
+use graphirm_graph::{
+    Direction, EdgeId, EdgeType, GraphEdge, GraphNode, NodeId, NodeType, TaskStatus,
+};
 
 use crate::error::ServerError;
 use crate::middleware::{api_key_auth, request_logging};
@@ -33,11 +35,12 @@ use crate::state::{AppState, SessionHandle};
 use crate::types::{
     AnnotationRequest, AutoApproveRequest, ContextReportRow, CreateKnowledgeRequest,
     CreateOutlineItemRequest, CreateSessionRequest, EditInteractionRequest, ExportQuery,
-    GraphResponse, HealthResponse, ListKnowledgeQuery, NodeAction, NodeActionRequest, OutlineQuery,
-    PatchGraphNodeRequest, PatchKnowledgeRequest, PatchTaskStatusRequest, PinnedKnowledgeQuery,
-    PromptRequest, RateTurnRequest, RenameSessionRequest, RoutingFeedbackRequest,
-    SearchKnowledgeQuery, SessionId, SessionResponse, SessionStatus, SseEvent, SseEventType,
-    StrategyReport, SubgraphQuery, TraceAnalysisQuery,
+    GraphResponse, HealthResponse, ListKnowledgeQuery, NodeAction, NodeActionRequest,
+    NodeApprovalRequest, NodeApprovalResponse, OutlineQuery, PatchGraphNodeRequest,
+    PatchKnowledgeRequest, PatchTaskStatusRequest, PinnedKnowledgeQuery, PromptRequest,
+    RateTurnRequest, RenameSessionRequest, RoutingFeedbackRequest, SearchKnowledgeQuery, SessionId,
+    SessionResponse, SessionStatus, SseEvent, SseEventType, StrategyReport, SubgraphQuery,
+    TraceAnalysisQuery,
 };
 
 /// When [`AppState::memory_retriever`] is configured, embed the Knowledge node so semantic
@@ -215,6 +218,7 @@ pub fn create_router(state: AppState) -> Router {
         )
         .route("/api/graph/{session_id}/annotate", post(create_annotation))
         .route("/api/knowledge", post(create_knowledge))
+        .route("/api/nodes/{node_id}/approval", post(post_node_approval))
         .route(
             "/api/knowledge/{id}",
             get(get_knowledge_by_id)
@@ -694,6 +698,42 @@ async fn prompt_session(
 ) -> Result<StatusCode, ServerError> {
     let key = SessionId::from(id.as_str());
 
+    // If the session is already running, poll briefly for it to finish
+    // before rejecting.  This avoids a flaky race in multi-turn tests
+    // where the spawned agent-loop task has not yet updated the session
+    // status from Running → Completed by the time the next prompt arrives.
+    // We use a read lock so the running agent loop can still update status
+    // (which needs a write lock).
+    {
+        let running = {
+            let sessions = state.sessions.read().await;
+            sessions
+                .get(&key)
+                .map(|h| h.status == SessionStatus::Running)
+                .unwrap_or(false)
+        };
+        if running {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1000);
+            let poll_interval = std::time::Duration::from_millis(20);
+            let mut still_running = true;
+            while tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(poll_interval).await;
+                let sessions = state.sessions.read().await;
+                if let Some(h) = sessions.get(&key) {
+                    if h.status != SessionStatus::Running {
+                        still_running = false;
+                        break;
+                    }
+                }
+            }
+            if still_running {
+                return Err(ServerError::BadRequest(
+                    "Session is already running".to_string(),
+                ));
+            }
+        }
+    }
+
     // Acquire write lock briefly — release before spawning tasks.
     // `add_user_message` is async (uses spawn_blocking), so we clone the Arc
     // and call it after the lock is released to avoid holding a write guard
@@ -703,12 +743,6 @@ async fn prompt_session(
         let handle = sessions
             .get_mut(&key)
             .ok_or_else(|| ServerError::NotFound(format!("Session not found: {id}")))?;
-
-        if handle.status == SessionStatus::Running {
-            return Err(ServerError::BadRequest(
-                "Session is already running".to_string(),
-            ));
-        }
 
         let cancel = CancellationToken::new();
         handle.signal = cancel.clone();
@@ -1499,6 +1533,122 @@ async fn delete_knowledge(
     }
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /api/nodes/{node_id}/approval` — record an approval or rejection on any node.
+async fn post_node_approval(
+    State(state): State<AppState>,
+    Path(node_id): Path<String>,
+    Json(body): Json<NodeApprovalRequest>,
+) -> Result<(StatusCode, Json<NodeApprovalResponse>), ServerError> {
+    // Validate decision
+    let edge_type = match body.decision.as_str() {
+        "approved" => EdgeType::ApprovedBy,
+        "rejected" => EdgeType::RejectedBy,
+        other => {
+            return Err(ServerError::BadRequest(format!(
+                "Invalid decision '{}': must be 'approved' or 'rejected'",
+                other
+            )));
+        }
+    };
+
+    // Validate source
+    match body.source.as_str() {
+        "reviewer" | "maintainer" | "auto" => {}
+        other => {
+            return Err(ServerError::BadRequest(format!(
+                "Invalid source '{}': must be 'reviewer', 'maintainer' or 'auto'",
+                other
+            )));
+        }
+    }
+
+    // Validate by (trimmed, 1-100 chars)
+    let by = body.by.trim().to_string();
+    if by.is_empty() || by.len() > 100 {
+        return Err(ServerError::BadRequest(
+            "'by' must be between 1 and 100 characters after trimming".to_string(),
+        ));
+    }
+
+    // Validate note (max 2000 chars)
+    if let Some(ref note) = body.note {
+        if note.len() > 2000 {
+            return Err(ServerError::BadRequest(
+                "'note' must be at most 2000 characters".to_string(),
+            ));
+        }
+    }
+
+    let node_id_owned = NodeId::from(node_id.as_str());
+    let graph = state.graph.clone();
+    let by_clone = by.clone();
+    let source = body.source.clone();
+    let note = body.note.clone();
+
+    let result = tokio::task::spawn_blocking(move || -> Result<(String, String), ServerError> {
+        // Verify the target node exists
+        let _node = graph.get_node(&node_id_owned).map_err(|e| match e {
+            graphirm_graph::GraphError::NodeNotFound(msg) => ServerError::NotFound(msg),
+            other => ServerError::Graph(other),
+        })?;
+
+        // Find or create the approver Agent node
+        let approver_name = format!("approver:{}", by_clone);
+        let approver_id = {
+            let agents = graph.get_agent_nodes().map_err(ServerError::Graph)?;
+            let existing: Vec<&GraphNode> = agents
+                .iter()
+                .filter(|(_, d)| d.name == approver_name)
+                .map(|(n, _)| n)
+                .collect();
+            if let Some(found) = existing.first() {
+                found.id.clone()
+            } else {
+                let agent_node = GraphNode::new(NodeType::Agent(AgentData {
+                    name: approver_name,
+                    model: "none".to_string(),
+                    system_prompt: None,
+                    status: "active".to_string(),
+                }));
+                graph.add_node(agent_node).map_err(ServerError::Graph)?
+            }
+        };
+
+        // Build metadata
+        let metadata = serde_json::json!({
+            "decision": body.decision,
+            "by": by_clone,
+            "source": source,
+            "by_source": "caller",
+            "note": note,
+        });
+
+        // Add the edge
+        let edge = GraphEdge {
+            id: EdgeId::new(),
+            edge_type,
+            source: node_id_owned.clone(),
+            target: approver_id.clone(),
+            weight: 1.0,
+            metadata,
+            created_at: chrono::Utc::now(),
+        };
+        let edge_id = graph.add_edge(edge).map_err(|e| ServerError::Graph(e))?;
+
+        Ok((edge_id.0.clone(), approver_id.0.clone()))
+    })
+    .await
+    .map_err(|e| ServerError::Internal(e.to_string()))??;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(NodeApprovalResponse {
+            edge_id: result.0,
+            approver_id: result.1,
+        }),
+    ))
 }
 
 /// `PATCH /api/interactions/{id}/edit` — mark a user interaction as edited (audit trail).
@@ -4560,6 +4710,302 @@ mod tests {
         assert_eq!(report.turn_count, 4);
         assert_eq!(report.wrong_count, 2);
         assert_eq!(report.keep_count, 1);
+    }
+
+    // ── POST /api/nodes/{node_id}/approval ───────────────────────────────────
+
+    fn add_content_node(state: &AppState, content_type: &str, body: &str) -> NodeId {
+        state
+            .graph
+            .add_node(GraphNode::new(NodeType::Content(ContentData {
+                content_type: content_type.to_string(),
+                path: None,
+                body: body.to_string(),
+                language: None,
+            })))
+            .unwrap()
+    }
+
+    async fn post_approval(
+        app: Router,
+        node_id: &str,
+        body: &str,
+        key: Option<&str>,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri(format!("/api/nodes/{node_id}/approval"))
+            .header("content-type", "application/json");
+        if let Some(k) = key {
+            req = req.header("authorization", format!("Bearer {k}"));
+        }
+        let resp = app
+            .oneshot(req.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status();
+        let body_bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap_or_default();
+        (status, json)
+    }
+
+    fn find_edge_with_metadata(
+        graph: &graphirm_graph::GraphStore,
+        node_id: &NodeId,
+        edge_type: EdgeType,
+        by: &str,
+    ) -> Option<GraphEdge> {
+        let edges = graph.edges_for_node(node_id).unwrap();
+        edges.into_iter().find(|e| {
+            e.edge_type == edge_type && e.metadata.get("by").and_then(|v| v.as_str()) == Some(by)
+        })
+    }
+
+    #[tokio::test]
+    async fn post_node_approval_approved() {
+        let state = test_app_state();
+        let node_id = add_content_node(&state, "file", "hello");
+        let app = create_router(state.clone());
+
+        let (status, json) = post_approval(
+            app,
+            &node_id.0,
+            r#"{"decision":"approved","by":"alice","source":"reviewer","note":"looks good"}"#,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "body: {json}");
+        assert!(json.get("edge_id").and_then(|v| v.as_str()).is_some());
+        assert!(json.get("approver_id").and_then(|v| v.as_str()).is_some());
+
+        // Verify the edge exists
+        let edge = find_edge_with_metadata(&state.graph, &node_id, EdgeType::ApprovedBy, "alice");
+        assert!(edge.is_some(), "expected an ApprovedBy edge for alice");
+        let edge = edge.unwrap();
+        assert_eq!(
+            edge.metadata.get("decision").and_then(|v| v.as_str()),
+            Some("approved")
+        );
+        assert_eq!(
+            edge.metadata.get("by").and_then(|v| v.as_str()),
+            Some("alice")
+        );
+        assert_eq!(
+            edge.metadata.get("source").and_then(|v| v.as_str()),
+            Some("reviewer")
+        );
+        assert_eq!(
+            edge.metadata.get("by_source").and_then(|v| v.as_str()),
+            Some("caller")
+        );
+        assert_eq!(
+            edge.metadata.get("note").and_then(|v| v.as_str()),
+            Some("looks good")
+        );
+
+        // Verify the approver Agent node exists
+        let agents = state.graph.get_agent_nodes().unwrap();
+        let approver = agents.iter().find(|(_, d)| d.name == "approver:alice");
+        assert!(approver.is_some(), "approver Agent node should exist");
+        assert_eq!(approver.unwrap().1.model, "none");
+        assert_eq!(approver.unwrap().1.status, "active");
+    }
+
+    #[tokio::test]
+    async fn post_node_approval_rejected() {
+        let state = test_app_state();
+        let node_id = add_content_node(&state, "file", "hello");
+        let app = create_router(state.clone());
+
+        let (status, json) = post_approval(
+            app,
+            &node_id.0,
+            r#"{"decision":"rejected","by":"bob","source":"maintainer"}"#,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "body: {json}");
+
+        let edge = find_edge_with_metadata(&state.graph, &node_id, EdgeType::RejectedBy, "bob");
+        assert!(edge.is_some(), "expected a RejectedBy edge for bob");
+        let edge = edge.unwrap();
+        assert_eq!(
+            edge.metadata.get("decision").and_then(|v| v.as_str()),
+            Some("rejected")
+        );
+        assert_eq!(
+            edge.metadata.get("by").and_then(|v| v.as_str()),
+            Some("bob")
+        );
+        assert_eq!(
+            edge.metadata.get("source").and_then(|v| v.as_str()),
+            Some("maintainer")
+        );
+        assert_eq!(
+            edge.metadata.get("by_source").and_then(|v| v.as_str()),
+            Some("caller")
+        );
+        assert!(
+            edge.metadata.get("note").is_none()
+                || edge.metadata.get("note").and_then(|v| v.as_str()).is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn post_node_approval_reuses_approver() {
+        let state = test_app_state();
+        let node_id_1 = add_content_node(&state, "file", "first");
+        let node_id_2 = add_content_node(&state, "file", "second");
+        let app = create_router(state.clone());
+
+        // First approval
+        let (status, _) = post_approval(
+            app.clone(),
+            &node_id_1.0,
+            r#"{"decision":"approved","by":"charlie","source":"auto"}"#,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+
+        // Second approval by same 'by' reuses the same approver
+        let (status, _json2) = post_approval(
+            app,
+            &node_id_2.0,
+            r#"{"decision":"approved","by":"charlie","source":"reviewer"}"#,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+
+        // Only one approver:charlie agent node
+        let agents = state.graph.get_agent_nodes().unwrap();
+        let charlie_agents: Vec<_> = agents
+            .iter()
+            .filter(|(_, d)| d.name == "approver:charlie")
+            .collect();
+        assert_eq!(
+            charlie_agents.len(),
+            1,
+            "should have exactly one approver:charlie node"
+        );
+    }
+
+    #[tokio::test]
+    async fn post_node_approval_unknown_node_404() {
+        let app = create_router(test_app_state());
+
+        let (status, _) = post_approval(
+            app,
+            "nonexistent-node",
+            r#"{"decision":"approved","by":"alice","source":"reviewer"}"#,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn post_node_approval_bad_decision_400() {
+        let state = test_app_state();
+        let node_id = add_content_node(&state, "file", "hello");
+        let app = create_router(state.clone());
+
+        let (status, _) = post_approval(
+            app,
+            &node_id.0,
+            r#"{"decision":"unknown","by":"alice","source":"reviewer"}"#,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        // No edge was added
+        let edges = state.graph.edges_for_node(&node_id).unwrap();
+        assert!(edges.is_empty(), "no edge should have been added");
+    }
+
+    #[tokio::test]
+    async fn post_node_approval_bad_source_400() {
+        let state = test_app_state();
+        let node_id = add_content_node(&state, "file", "hello");
+        let app = create_router(state.clone());
+
+        let (status, _) = post_approval(
+            app,
+            &node_id.0,
+            r#"{"decision":"approved","by":"alice","source":"unknown"}"#,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let edges = state.graph.edges_for_node(&node_id).unwrap();
+        assert!(edges.is_empty(), "no edge should have been added");
+    }
+
+    #[tokio::test]
+    async fn post_node_approval_by_too_long_400() {
+        let state = test_app_state();
+        let node_id = add_content_node(&state, "file", "hello");
+        let app = create_router(state.clone());
+
+        let long_by = "a".repeat(101);
+        let body = format!(r#"{{"decision":"approved","by":"{long_by}","source":"reviewer"}}"#);
+        let (status, _) = post_approval(app, &node_id.0, &body, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let edges = state.graph.edges_for_node(&node_id).unwrap();
+        assert!(edges.is_empty(), "no edge should have been added");
+    }
+
+    #[tokio::test]
+    async fn post_node_approval_note_too_long_400() {
+        let state = test_app_state();
+        let node_id = add_content_node(&state, "file", "hello");
+        let app = create_router(state.clone());
+
+        let long_note = "x".repeat(2001);
+        let body = format!(
+            r#"{{"decision":"approved","by":"alice","source":"reviewer","note":"{long_note}"}}"#
+        );
+        let (status, _) = post_approval(app, &node_id.0, &body, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let edges = state.graph.edges_for_node(&node_id).unwrap();
+        assert!(edges.is_empty(), "no edge should have been added");
+    }
+
+    #[tokio::test]
+    async fn post_node_approval_needs_api_key() {
+        let state = AppState {
+            api_key: "secret".to_string(),
+            ..test_app_state()
+        };
+        let node_id = add_content_node(&state, "file", "hello");
+        let app = create_router(state.clone());
+
+        // Without key
+        let (status, _) = post_approval(
+            app.clone(),
+            &node_id.0,
+            r#"{"decision":"approved","by":"alice","source":"reviewer"}"#,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        // With correct key
+        let (status, _) = post_approval(
+            app,
+            &node_id.0,
+            r#"{"decision":"approved","by":"alice","source":"reviewer"}"#,
+            Some("secret"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
     }
 }
 

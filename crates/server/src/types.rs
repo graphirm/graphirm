@@ -549,6 +549,27 @@ pub struct StrategyReport {
     pub keep_count: u32,
 }
 
+/// `POST /api/nodes/{node_id}/approval` — record an approval or rejection.
+#[derive(Debug, Deserialize)]
+pub struct NodeApprovalRequest {
+    /// `"approved"` or `"rejected"`.
+    pub decision: String,
+    /// Who decided (1–100 chars after trimming).
+    pub by: String,
+    /// `"reviewer"`, `"maintainer"`, or `"auto"`.
+    pub source: String,
+    /// Optional note (max 2000 chars).
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// Response body for `POST /api/nodes/{node_id}/approval`.
+#[derive(Debug, Serialize)]
+pub struct NodeApprovalResponse {
+    pub edge_id: String,
+    pub approver_id: String,
+}
+
 /// Query parameters for `GET /api/trace-analysis`.
 #[derive(Debug, Deserialize)]
 pub struct TraceAnalysisQuery {
