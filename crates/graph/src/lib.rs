@@ -14,4 +14,4 @@ pub use nodes::{
     TaskStatus,
 };
 pub use petgraph::Direction;
-pub use store::{GraphStore, ReplyPieceHit};
+pub use store::{GraphStore, ImportCounts, ReplyPieceHit};
