@@ -26,6 +26,20 @@ pub struct GraphStore {
 const NODE_CACHE_TTL: Duration = Duration::from_secs(60);
 const AGENT_NODES_CACHE_TTL: Duration = Duration::from_secs(30);
 
+/// Result of [`GraphStore::import_from`]: counts of nodes and edges that were
+/// added or skipped.
+#[derive(Debug, Clone, Default)]
+pub struct ImportCounts {
+    /// Nodes newly inserted into this store.
+    pub nodes_added: u64,
+    /// Nodes that already existed (same id) in this store.
+    pub nodes_skipped: u64,
+    /// Edges newly inserted into this store.
+    pub edges_added: u64,
+    /// Edges that already existed or whose source/target was absent from both databases.
+    pub edges_skipped: u64,
+}
+
 /// One hit from [`GraphStore::search_reply_pieces`].
 #[derive(Debug, Clone)]
 pub struct ReplyPieceHit {
@@ -591,6 +605,157 @@ impl GraphStore {
         graph.add_edge(src_idx, tgt_idx, edge.id.clone());
 
         Ok(edge.id)
+    }
+
+    /// Import nodes and edges from another graphirm SQLite database.
+    ///
+    /// Opens `path` read-only, reads every row of its `nodes` and `edges` tables
+    /// (same schema as this store), and inserts them with `INSERT OR IGNORE` in a
+    /// single transaction. A row whose id already exists in this store is skipped.
+    /// An edge whose source or target node id is absent from both databases is also
+    /// skipped. After committing, the newly inserted nodes and edges are added to
+    /// the in-memory petgraph index and `agent_nodes_cache` is cleared.
+    pub fn import_from(&self, path: &std::path::Path) -> Result<ImportCounts, GraphError> {
+        use std::collections::HashSet;
+
+        let bad = |e: rusqlite::Error| GraphError::InvalidImport(e.to_string());
+        let source =
+            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(bad)?;
+
+        type NodeRow = (String, String, String, String, String, String);
+        type EdgeRow = (String, String, String, String, f64, String, String);
+
+        // Read all nodes from the source database
+        let source_nodes: Vec<NodeRow> = source
+            .prepare("SELECT id, node_type, data, metadata, created_at, updated_at FROM nodes")
+            .map_err(bad)?
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            })
+            .map_err(bad)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(bad)?;
+
+        // Read all edges from the source database
+        let source_edges: Vec<EdgeRow> = source
+            .prepare(
+                "SELECT id, edge_type, source_id, target_id, weight, metadata, created_at FROM edges",
+            )
+            .map_err(bad)?
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            })
+            .map_err(bad)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(bad)?;
+        drop(source);
+
+        let mut counts = ImportCounts::default();
+
+        let mut conn = self.pool.get()?;
+        // A real transaction: dropped without commit (any `?` below) it rolls back, so the
+        // pooled connection never goes back with a transaction left open.
+        let tx = conn.transaction()?;
+
+        // Node ids already in this store, for the edge endpoint check.
+        let mut known_node_ids: HashSet<String> = {
+            let mut stmt = tx.prepare("SELECT id FROM nodes")?;
+            stmt.query_map([], |row| row.get::<_, String>(0))?
+                .collect::<Result<HashSet<_>, _>>()?
+        };
+
+        // Track newly inserted rows for the in-memory index update after commit
+        let mut inserted_node_ids: Vec<String> = Vec::new();
+        let mut inserted_edges: Vec<(String, String, String)> = Vec::new();
+
+        // ── Insert nodes ────────────────────────────────────────────────────
+        for (id, node_type, data, metadata, created_at, updated_at) in &source_nodes {
+            let rows = tx.execute(
+                "INSERT OR IGNORE INTO nodes (id, node_type, data, metadata, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id, node_type, data, metadata, created_at, updated_at],
+            )?;
+            if rows == 0 {
+                counts.nodes_skipped += 1;
+            } else {
+                inserted_node_ids.push(id.clone());
+                counts.nodes_added += 1;
+            }
+            known_node_ids.insert(id.clone());
+        }
+
+        // ── Insert edges ────────────────────────────────────────────────────
+        for (id, edge_type, source_id, target_id, weight, metadata, created_at) in &source_edges {
+            if !known_node_ids.contains(source_id) || !known_node_ids.contains(target_id) {
+                // source or target is absent from both databases
+                counts.edges_skipped += 1;
+                continue;
+            }
+            let rows = tx.execute(
+                "INSERT OR IGNORE INTO edges \
+                 (id, edge_type, source_id, target_id, weight, metadata, created_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    id, edge_type, source_id, target_id, weight, metadata, created_at
+                ],
+            )?;
+            if rows == 0 {
+                counts.edges_skipped += 1;
+            } else {
+                inserted_edges.push((id.clone(), source_id.clone(), target_id.clone()));
+                counts.edges_added += 1;
+            }
+        }
+
+        tx.commit()?;
+        drop(conn);
+
+        // ── Update in-memory petgraph index ─────────────────────────────────
+        {
+            let mut graph = self.graph.write().map_err(|_| GraphError::LockPoisoned)?;
+            let mut indices = self
+                .node_indices
+                .write()
+                .map_err(|_| GraphError::LockPoisoned)?;
+
+            for node_id_str in &inserted_node_ids {
+                let nid = NodeId(node_id_str.clone());
+                let idx = graph.add_node(nid.clone());
+                indices.insert(nid, idx);
+            }
+
+            for (edge_id, src, tgt) in &inserted_edges {
+                if let (Some(&src_idx), Some(&tgt_idx)) = (
+                    indices.get(&NodeId(src.clone())),
+                    indices.get(&NodeId(tgt.clone())),
+                ) {
+                    graph.add_edge(src_idx, tgt_idx, EdgeId(edge_id.clone()));
+                }
+            }
+        }
+
+        // Clear agent_nodes_cache so it is rebuilt on next access
+        if let Ok(mut cache) = self.agent_nodes_cache.write() {
+            *cache = None;
+        }
+
+        Ok(counts)
     }
 
     /// Return all Interaction nodes for a session, ordered by creation time (oldest first).
@@ -2905,5 +3070,199 @@ mod tests {
 
         let nodes = store.list_pinned_knowledge(2).unwrap();
         assert_eq!(nodes.len(), 2);
+    }
+
+    #[test]
+    fn import_from_adds_new_nodes_and_edges() {
+        let store = GraphStore::open_memory().unwrap();
+
+        // Build a second database (the "source") with one node and one edge
+        let dir = tempfile::tempdir().unwrap();
+        let source_path = dir.path().join("source.db");
+        {
+            let src = rusqlite::Connection::open(&source_path).unwrap();
+            src.execute_batch(
+                "CREATE TABLE nodes (
+                    id TEXT PRIMARY KEY,
+                    node_type TEXT NOT NULL,
+                    data TEXT NOT NULL,
+                    metadata TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE edges (
+                    id TEXT PRIMARY KEY,
+                    edge_type TEXT NOT NULL,
+                    source_id TEXT NOT NULL,
+                    target_id TEXT NOT NULL,
+                    weight REAL NOT NULL DEFAULT 1.0,
+                    metadata TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL
+                );",
+            )
+            .unwrap();
+
+            let now = chrono::Utc::now().to_rfc3339();
+            let data = serde_json::json!({
+                "type": "Knowledge",
+                "entity": "test",
+                "entity_type": "concept",
+                "summary": "imported",
+                "confidence": 1.0
+            });
+            src.execute(
+                "INSERT INTO nodes (id, node_type, data, metadata, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    "import-node-1",
+                    "knowledge",
+                    data.to_string(),
+                    "{}",
+                    &now,
+                    &now,
+                ],
+            )
+            .unwrap();
+            let data2 = serde_json::json!({
+                "type": "Knowledge",
+                "entity": "target",
+                "entity_type": "concept",
+                "summary": "imported",
+                "confidence": 1.0
+            });
+            src.execute(
+                "INSERT INTO nodes (id, node_type, data, metadata, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    "import-node-2",
+                    "knowledge",
+                    data2.to_string(),
+                    "{}",
+                    &now,
+                    &now,
+                ],
+            )
+            .unwrap();
+            src.execute(
+                "INSERT INTO edges (id, edge_type, source_id, target_id, weight, metadata, created_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    "import-edge-1",
+                    "relates_to",
+                    "import-node-1",
+                    "import-node-2",
+                    1.0f64,
+                    "{}",
+                    &now,
+                ],
+            )
+            .unwrap();
+        }
+
+        // First import — everything is new
+        let counts = store.import_from(&source_path).unwrap();
+        assert_eq!(counts.nodes_added, 2);
+        assert_eq!(counts.nodes_skipped, 0);
+        assert_eq!(counts.edges_added, 1);
+        assert_eq!(counts.edges_skipped, 0);
+
+        let node_count_1 = store.node_count_db().unwrap();
+        let edge_count_1 = store.edge_count_db().unwrap();
+
+        // Second import — everything skipped
+        let counts = store.import_from(&source_path).unwrap();
+        assert_eq!(counts.nodes_added, 0);
+        assert_eq!(counts.nodes_skipped, 2);
+        assert_eq!(counts.edges_added, 0);
+        assert_eq!(counts.edges_skipped, 1);
+
+        let node_count_2 = store.node_count_db().unwrap();
+        let edge_count_2 = store.edge_count_db().unwrap();
+        assert_eq!(node_count_2, node_count_1);
+        assert_eq!(edge_count_2, edge_count_1);
+
+        // Imported nodes are reachable through the in-memory petgraph index
+        let n1 = store.get_node(&NodeId::from("import-node-1")).unwrap();
+        let n2 = store.get_node(&NodeId::from("import-node-2")).unwrap();
+        let neighbors = store
+            .neighbors(&n1.id, None, petgraph::Direction::Outgoing)
+            .unwrap();
+        assert_eq!(neighbors.len(), 1);
+        assert_eq!(neighbors[0].id, n2.id);
+    }
+
+    #[test]
+    fn import_from_skips_edges_with_missing_nodes() {
+        let store = GraphStore::open_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let source_path = dir.path().join("bad_edges.db");
+        {
+            let src = rusqlite::Connection::open(&source_path).unwrap();
+            src.execute_batch(
+                "CREATE TABLE nodes (
+                    id TEXT PRIMARY KEY,
+                    node_type TEXT NOT NULL,
+                    data TEXT NOT NULL,
+                    metadata TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE edges (
+                    id TEXT PRIMARY KEY,
+                    edge_type TEXT NOT NULL,
+                    source_id TEXT NOT NULL,
+                    target_id TEXT NOT NULL,
+                    weight REAL NOT NULL DEFAULT 1.0,
+                    metadata TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL
+                );",
+            )
+            .unwrap();
+
+            let now = chrono::Utc::now().to_rfc3339();
+            // One node and one edge referencing a non-existent node
+            let lonely_data = serde_json::json!({
+                "type": "Knowledge",
+                "entity": "lonely",
+                "entity_type": "concept",
+                "summary": "alone",
+                "confidence": 0.5
+            });
+            src.execute(
+                "INSERT INTO nodes (id, node_type, data, metadata, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    "lonely-node",
+                    "knowledge",
+                    lonely_data.to_string(),
+                    "{}",
+                    &now,
+                    &now,
+                ],
+            )
+            .unwrap();
+            // Edge whose target does not exist anywhere
+            src.execute(
+                "INSERT INTO edges (id, edge_type, source_id, target_id, weight, metadata, created_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    "ghost-edge",
+                    "relates_to",
+                    "lonely-node",
+                    "missing-node",
+                    1.0f64,
+                    "{}",
+                    &now,
+                ],
+            )
+            .unwrap();
+        }
+
+        let counts = store.import_from(&source_path).unwrap();
+        assert_eq!(counts.nodes_added, 1);
+        assert_eq!(counts.nodes_skipped, 0);
+        // Edge skipped because target node doesn't exist
+        assert_eq!(counts.edges_added, 0);
+        assert_eq!(counts.edges_skipped, 1);
     }
 }

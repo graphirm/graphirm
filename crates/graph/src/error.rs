@@ -26,6 +26,9 @@ pub enum GraphError {
     #[error("Edge not found: {0}")]
     EdgeNotFound(String),
 
+    #[error("Not a graphirm database: {0}")]
+    InvalidImport(String),
+
     #[error("Graph lock poisoned")]
     LockPoisoned,
 }

@@ -35,12 +35,12 @@ use crate::state::{AppState, SessionHandle};
 use crate::types::{
     AnnotationRequest, AutoApproveRequest, ContextReportRow, CreateKnowledgeRequest,
     CreateOutlineItemRequest, CreateSessionRequest, EditInteractionRequest, ExportQuery,
-    GraphResponse, HealthResponse, ListKnowledgeQuery, NodeAction, NodeActionRequest,
-    NodeApprovalRequest, NodeApprovalResponse, OutlineQuery, PatchGraphNodeRequest,
-    PatchKnowledgeRequest, PatchTaskStatusRequest, PinnedKnowledgeQuery, PromptRequest,
-    RateTurnRequest, RenameSessionRequest, RoutingFeedbackRequest, SearchKnowledgeQuery, SessionId,
-    SessionResponse, SessionStatus, SseEvent, SseEventType, StrategyReport, SubgraphQuery,
-    TraceAnalysisQuery,
+    GraphResponse, HealthResponse, ImportCountsResponse, ListKnowledgeQuery, NodeAction,
+    NodeActionRequest, NodeApprovalRequest, NodeApprovalResponse, OutlineQuery,
+    PatchGraphNodeRequest, PatchKnowledgeRequest, PatchTaskStatusRequest, PinnedKnowledgeQuery,
+    PromptRequest, RateTurnRequest, RenameSessionRequest, RoutingFeedbackRequest,
+    SearchKnowledgeQuery, SessionId, SessionResponse, SessionStatus, SseEvent, SseEventType,
+    StrategyReport, SubgraphQuery, TraceAnalysisQuery,
 };
 
 /// When [`AppState::memory_retriever`] is configured, embed the Knowledge node so semantic
@@ -240,6 +240,11 @@ pub fn create_router(state: AppState) -> Router {
         )
         .route("/api/routing/report", get(routing_report))
         .route("/api/trace-analysis", get(trace_analysis_report))
+        // Import / export
+        .route(
+            "/api/import",
+            post(import_handler).layer(axum::extract::DefaultBodyLimit::max(200 * 1024 * 1024)),
+        )
         // HITL pause / resume / auto-approve
         .route("/api/sessions/{id}/pause", post(pause_session))
         .route("/api/sessions/{id}/resume", post(resume_session))
@@ -2173,6 +2178,54 @@ async fn toggle_auto_approve(
         .ok_or_else(|| ServerError::NotFound(format!("session {session_id}")))?;
     handle.hitl.set_auto_approve(body.enabled);
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /api/import` — merge a Pi job's graph database into the served graph.
+///
+/// Body is the raw SQLite file bytes (max 200 MB). Writes to a temp file, calls
+/// [`GraphStore::import_from`], deletes the temp file, and returns import counts.
+async fn import_handler(
+    State(state): State<AppState>,
+    body: axum::body::Bytes,
+) -> Result<Json<ImportCountsResponse>, ServerError> {
+    if body.is_empty() {
+        return Err(ServerError::BadRequest("Empty body".to_string()));
+    }
+
+    let file_name = format!("graphirm_import_{}.db", uuid::Uuid::new_v4());
+    let temp_path = std::env::temp_dir().join(file_name);
+
+    tokio::fs::write(&temp_path, &body)
+        .await
+        .map_err(|e| ServerError::Internal(format!("Failed to write temp file: {e}")))?;
+
+    let graph = state.graph.clone();
+    let path = temp_path.clone();
+    let import_result = tokio::task::spawn_blocking(move || graph.import_from(&path)).await;
+
+    // Always clean up the temp file and any SQLite side files next to it
+    let _ = tokio::fs::remove_file(&temp_path).await;
+    for ext in ["-wal", "-shm", "-journal"] {
+        let mut side = temp_path.clone().into_os_string();
+        side.push(ext);
+        let _ = tokio::fs::remove_file(side).await;
+    }
+
+    let counts = import_result
+        .map_err(|e| ServerError::Internal(format!("Join error: {e}")))?
+        .map_err(|e| match e {
+            graphirm_graph::GraphError::InvalidImport(msg) => {
+                ServerError::BadRequest(format!("Invalid database file: {msg}"))
+            }
+            other => ServerError::Graph(other),
+        })?;
+
+    Ok(Json(ImportCountsResponse {
+        nodes_added: counts.nodes_added,
+        nodes_skipped: counts.nodes_skipped,
+        edges_added: counts.edges_added,
+        edges_skipped: counts.edges_skipped,
+    }))
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -5018,6 +5071,189 @@ mod workspace_tests {
             sanitize_workspace_name("my-project_2"),
             Some("my-project_2".into())
         );
+    }
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::test_helpers::test_app_state;
+    use super::*;
+    use axum::body::Body;
+    use http::Request;
+    use tower::ServiceExt;
+
+    /// Build a minimal graphirm SQLite database (one knowledge node) and return its bytes.
+    fn make_small_db_bytes() -> Vec<u8> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("small.db");
+        {
+            let store = graphirm_graph::GraphStore::open(path.to_str().unwrap()).unwrap();
+            let node = GraphNode::new(NodeType::Knowledge(graphirm_graph::KnowledgeData {
+                entity: "x".to_string(),
+                entity_type: "concept".to_string(),
+                summary: "y".to_string(),
+                confidence: 1.0,
+            }));
+            store.add_node(node).unwrap();
+        }
+        std::fs::read(&path).unwrap()
+    }
+
+    #[tokio::test]
+    async fn import_returns_counts() {
+        let state = test_app_state();
+        let app = create_router(state.clone());
+
+        let bytes = make_small_db_bytes();
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/import")
+                    .header("content-type", "application/octet-stream")
+                    .body(Body::from(bytes))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body_bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let counts: ImportCountsResponse = serde_json::from_slice(&body_bytes).unwrap();
+        assert_eq!(counts.nodes_added, 1);
+        assert_eq!(counts.nodes_skipped, 0);
+        assert_eq!(counts.edges_added, 0);
+        assert_eq!(counts.edges_skipped, 0);
+    }
+
+    #[tokio::test]
+    async fn import_idempotent() {
+        let state = test_app_state();
+        let app = create_router(state.clone());
+
+        let bytes = make_small_db_bytes();
+
+        // First import
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/import")
+                    .header("content-type", "application/octet-stream")
+                    .body(Body::from(bytes.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body_bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let counts: ImportCountsResponse = serde_json::from_slice(&body_bytes).unwrap();
+        assert_eq!(counts.nodes_added, 1);
+
+        // Second import — same body, nothing added
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/import")
+                    .header("content-type", "application/octet-stream")
+                    .body(Body::from(bytes))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body_bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let counts: ImportCountsResponse = serde_json::from_slice(&body_bytes).unwrap();
+        assert_eq!(counts.nodes_added, 0);
+        assert_eq!(counts.nodes_skipped, 1);
+    }
+
+    #[tokio::test]
+    async fn import_empty_body_400() {
+        let state = test_app_state();
+        let app = create_router(state);
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/import")
+                    .header("content-type", "application/octet-stream")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn import_garbage_bytes_400() {
+        let state = test_app_state();
+        let app = create_router(state);
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/import")
+                    .header("content-type", "application/octet-stream")
+                    .body(Body::from(vec![0u8, 1u8, 2u8, 3u8]))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn import_needs_api_key() {
+        let state = AppState {
+            api_key: "secret".to_string(),
+            ..test_app_state()
+        };
+        let app = create_router(state.clone());
+
+        let bytes = make_small_db_bytes();
+
+        // Without API key
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/import")
+                    .header("content-type", "application/octet-stream")
+                    .body(Body::from(bytes.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+        // With correct API key
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/import")
+                    .header("authorization", "Bearer secret")
+                    .header("content-type", "application/octet-stream")
+                    .body(Body::from(bytes))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
     }
 }
 
