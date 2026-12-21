@@ -20,8 +20,8 @@ use crate::pi_delegate::pieces::{
 /// A minimal page in the shape `cut_html_index` accepts. Without it the model
 /// wrote sections with no kind class and numbered lines `N.0.0` (smoke run
 /// 2026-11-08), and every page fell back to the markdown parser.
-const PAGE_EXAMPLE: &str = r##"
-Each <section> has the id its index link points to and class set to its kind. Section N has an <h2> with its number and heading, and its lines are numbered N.0.1, N.0.2, and so on.
+pub const PAGE_EXAMPLE_PAGE: &str = r##"
+Section N has an <h2> with its number and heading, and its lines are numbered N.0.1, N.0.2, and so on.
 Copy this shape and replace the content with your own:
 <nav id="index">
 <ul>
@@ -42,14 +42,17 @@ Copy this shape and replace the content with your own:
 <h2>3.0.0 Test run after the fix</h2>
 <p data-n="3.0.1" data-src="tool:bash">3.0.1 Ran pytest; 2 of 2 tests passed.</p>
 </section>
-To cite a part of an earlier reply, set data-src on the citing line to part:<part id> or reply:<reply id>#<part number>, with the ids exactly as graph_query mode "parts" prints them. Never guess an id.
+"##;
+
+/// The loop's extra sentence: it has `graph_query`, Pi does not.
+const PAGE_EXAMPLE_CITE: &str = r##"To cite a part of an earlier reply, set data-src on the citing line to part:<part id> or reply:<reply id>#<part number>, with the ids exactly as graph_query mode "parts" prints them. Never guess an id.
 "##;
 
 /// The reply format Graphirm's own loop asks for: Pi's HTML index contract
 /// plus an example page.
 pub fn loop_contract() -> String {
     format!(
-        "{}{PAGE_EXAMPLE}",
+        "{}{PAGE_EXAMPLE_PAGE}{PAGE_EXAMPLE_CITE}",
         crate::pi_delegate::tool::HTML_PIECE_INDEX_CONTRACT
     )
 }

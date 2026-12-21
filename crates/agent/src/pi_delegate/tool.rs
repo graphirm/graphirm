@@ -73,7 +73,21 @@ options and steps: one <ul>, with one <li> per line.\n\
 example: the <p> lines go inside one <figure>.\n\
 code: one <pre> holding one <code> with the whole block. The whole block is one line, so its number is only in data-n, never inside the code.\n\
 Give every statement and result line a data-src.\n\
+A data-src is file:PATH or tool:NAME. Nothing else counts.\n\
+file:PATH is a file you read or changed, with the path relative to the work folder, like file:src/main.rs.\n\
+tool:NAME is a tool you ran, like tool:bash or tool:read.\n\
+Each section has the id its index link points to, and class set to its kind word alone, like class=\"statement\".\n\
 A section may carry a data-rel attribute that links it to other sections in the same reply.\n";
+
+/// What `delegate_pi` appends to the task: the contract plus an example page
+/// to copy. The page is the one Graphirm's own loop gets, without the
+/// `graph_query` citation sentence (Pi has no `graph_query`).
+pub fn pi_task_contract() -> String {
+    format!(
+        "{HTML_PIECE_INDEX_CONTRACT}{}",
+        crate::knowledge::reply_pieces::PAGE_EXAMPLE_PAGE
+    )
+}
 
 /// At most this many `Warnings:` bullets in the tool result.
 const MAX_SUMMARY_WARNINGS: usize = 10;
@@ -295,7 +309,7 @@ impl Tool for PiDelegateTool {
             ));
         }
         let mut parsed = self.parse_args(&args)?;
-        parsed.task.push_str(HTML_PIECE_INDEX_CONTRACT);
+        parsed.task.push_str(&pi_task_contract());
         // Deliberately probed on every call (not only at registration): this is
         // what guarantees an uninstalled or broken Pi never creates a Task
         // node. Cost is one `pi --version` (typically ~100 ms, capped at 5 s)
@@ -1059,7 +1073,7 @@ mod tests {
         assert_eq!(task.status, TaskStatus::Completed);
         assert_eq!(
             task.description,
-            format!("make hello.txt{HTML_PIECE_INDEX_CONTRACT}")
+            format!("make hello.txt{}", pi_task_contract())
         );
         assert_eq!(meta["executor"], PI_EXECUTOR);
         assert_eq!(
@@ -1129,8 +1143,10 @@ mod tests {
         .await
         .expect("ok");
 
-        let expected =
-            format!("fix it\n\nRelevant files:\n- src/a.rs\n- src/b.rs{HTML_PIECE_INDEX_CONTRACT}");
+        let expected = format!(
+            "fix it\n\nRelevant files:\n- src/a.rs\n- src/b.rs{}",
+            pi_task_contract()
+        );
         let argv = std::fs::read_to_string(&argv_file).expect("argv");
         assert!(argv.ends_with(&format!("{expected}\n")), "{argv}");
         let (task, _) = task_data(&ctx.graph, &delegated_tasks(&ctx)[0].id);
