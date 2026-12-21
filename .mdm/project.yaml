@@ -1,0 +1,21 @@
+# consoulhub manifest (graphirm-work P-0017, ADR-0003): how consoulhub builds this repository with Pi.
+# Change it in a PR; consoulhub picks it up on project_refresh.
+name: graphirm
+purpose: "Graphirm's own tasks built by Pi + DeepSeek through project_directive (graphirm-work P-0017)"
+repos: [graphirm/graphirm]
+host: none
+spokes:
+  type: go
+  max_parallel: 1
+budget:
+  monthly_eur: 30
+server:
+  size: cx43
+  toolchain: rust-1.100.1
+  test_timeout: 1800
+secrets:
+  - name: codeporate-model-key
+    purpose: model key for the coder's calls, made per job
+    mode: test
+    reach: host
+    user: codeporate
