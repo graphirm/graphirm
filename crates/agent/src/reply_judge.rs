@@ -174,11 +174,8 @@ fn build_reply_judge_with(
     config: &AgentConfig,
     lookup: impl Fn(&str) -> Option<String>,
 ) -> Option<Arc<ReplyJudge>> {
-    let jev = config
-        .adaptive_routing
-        .as_ref()
-        .and_then(|routing| routing.jev.clone())
-        .unwrap_or_default();
+    let routing = config.adaptive_routing.as_ref()?;
+    let jev = routing.jev.clone().unwrap_or_default();
     let decisions = resolve_decisions_config(&jev, lookup).ok()?;
     Some(Arc::new(ReplyJudge::new(
         Arc::new(DecisionsClient::from_config(decisions)),
