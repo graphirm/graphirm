@@ -582,6 +582,15 @@ fn default_trace_analysis_max_sessions() -> usize {
     50
 }
 
+/// Response body for `POST /api/import`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ImportCountsResponse {
+    pub nodes_added: u64,
+    pub nodes_skipped: u64,
+    pub edges_added: u64,
+    pub edges_skipped: u64,
+}
+
 /// Graph context utilisation report returned by `GET /api/sessions/{id}/context-report`.
 #[derive(Debug, Serialize)]
 pub struct ContextReportRow {

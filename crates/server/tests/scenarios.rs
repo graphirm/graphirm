@@ -20,7 +20,7 @@ use graphirm_agent::AgentConfig;
 use graphirm_graph::GraphStore;
 use graphirm_llm::MockProvider;
 use graphirm_server::request_log::RequestLogger;
-use graphirm_server::types::{GraphResponse, SessionResponse, SseEvent};
+use graphirm_server::types::{GraphResponse, SessionResponse, SessionStatus, SseEvent};
 use graphirm_server::{AppState, create_router, next_test_rate_limit_shard};
 use graphirm_tools::ToolRegistry;
 
@@ -96,8 +96,35 @@ async fn send_prompt(app: &axum::Router, session_id: &str, content: &str) {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::ACCEPTED);
-    // Wait for agent loop to complete
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Poll session status until the agent loop finishes
+    poll_until_idle(app, session_id).await;
+}
+
+/// Poll `GET /api/sessions/{id}` until the session is no longer Running.
+async fn poll_until_idle(app: &axum::Router, session_id: &str) {
+    for _ in 0..100 {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/sessions/{session_id}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let session: SessionResponse = serde_json::from_slice(&body).unwrap();
+        match session.status {
+            SessionStatus::Running => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            _ => return,
+        }
+    }
+    panic!("Session {session_id} did not become idle within 5 seconds");
 }
 
 fn count_log_lines(path: &std::path::PathBuf) -> usize {
