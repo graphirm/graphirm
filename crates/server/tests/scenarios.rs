@@ -20,7 +20,7 @@ use graphirm_agent::AgentConfig;
 use graphirm_graph::GraphStore;
 use graphirm_llm::MockProvider;
 use graphirm_server::request_log::RequestLogger;
-use graphirm_server::types::{GraphResponse, SessionResponse, SseEvent};
+use graphirm_server::types::{GraphResponse, SessionResponse, SessionStatus, SseEvent};
 use graphirm_server::{AppState, create_router, next_test_rate_limit_shard};
 use graphirm_tools::ToolRegistry;
 
@@ -96,8 +96,34 @@ async fn send_prompt(app: &axum::Router, session_id: &str, content: &str) {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::ACCEPTED);
-    // Wait for agent loop to complete
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Poll until the session is no longer Running
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            panic!("send_prompt: session {session_id} still Running after 5 s");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/sessions/{session_id}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let session: SessionResponse = serde_json::from_slice(&body).unwrap();
+        if session.status != SessionStatus::Running {
+            break;
+        }
+    }
 }
 
 fn count_log_lines(path: &std::path::PathBuf) -> usize {
