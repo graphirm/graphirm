@@ -28,16 +28,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Changed
 
-- **New sessions ask before a destructive tool runs.** `default_auto_approve` is now `false`, in the shipped config and
-  when the setting is missing. `bash`, `write`, `edit` and `delegate_pi` wait until someone approves the call. Sessions
+- **Sessions created over HTTP now ask before a destructive tool runs.** `default_auto_approve` is now `false`, in the
+  shipped config and   when the setting is missing. `bash`, `write`, `edit` and `delegate_pi` wait until someone approves the call. Sessions
   restored after a restart ask too. **A script that prompts sessions now waits forever unless it answers the calls or
   creates its sessions with `"auto_approve": true`.** To go back, set `default_auto_approve = true` under `[agent]`.
 - **Default LLM provider switched to DeepSeek** — all hardcoded `anthropic/claude-sonnet-4-20250514` defaults replaced with `deepseek/deepseek-chat`. Affected: `config/default.toml`, `AgentConfig::default()`, CLI `--model` flag default, and server `GRAPHIRM_MODEL` fallback. Set `DEEPSEEK_API_KEY` in your environment (or `.env`) to use the defaults out of the box. Anthropic remains a fully supported provider; pass `--model anthropic/<model>` or set `GRAPHIRM_MODEL=anthropic/<model>` to use it.
 
 ### Fixed
 
-- **"Approve Modified" in the web app ran the original command.** The app sent the changed arguments with `approve`, which
-  ignores them. It now sends `modify`, and the server refuses `approve` with changed arguments.
+- **"Approve Modified" in the web app ran the original arguments, not the edited ones.** The app sent the edited arguments
+  with `approve`, which ignores them. It now sends `modify`. **API change:** `approve` with `modified_args` is refused
+  with 400. Use `modify` to run changed arguments.
 - **A waiting approval was lost when the page was reloaded or the connection dropped.** Sessions now report it as
   `pending_approval`, and the web app shows the card again. An approval that follows another one closely no longer
   disappears, and an answer sent right after the event no longer fails.
