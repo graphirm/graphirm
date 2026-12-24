@@ -1,11 +1,11 @@
-//! The policy on the web app's files.
+//! Who can reach the API: no foreign origins by default, and a policy on the web app's files.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{Request, header};
+use axum::http::{Method, Request, header};
 use axum::response::Response;
 use tokio::sync::{RwLock, broadcast};
 use tower::ServiceExt;
@@ -14,10 +14,11 @@ use graphirm_agent::AgentConfig;
 use graphirm_graph::GraphStore;
 use graphirm_llm::MockProvider;
 use graphirm_server::types::SseEvent;
-use graphirm_server::{AppState, create_router, next_test_rate_limit_shard};
+use graphirm_server::{AppState, ServerConfig, create_router, next_test_rate_limit_shard};
 use graphirm_tools::ToolRegistry;
 
 const KEY: &str = "test-key-123";
+const OTHER_SITE: &str = "https://other.example";
 
 fn state(allowed_origins: &[&str], web_dir: Option<PathBuf>) -> AppState {
     let (event_tx, _) = broadcast::channel::<SseEvent>(16);
@@ -49,6 +50,69 @@ async fn get(state: AppState, path: &str) -> Response {
         .oneshot(Request::get(path).body(Body::empty()).unwrap())
         .await
         .unwrap()
+}
+
+/// The `Access-Control-Allow-Origin` that `origin` is given for `method`.
+async fn allowed(origins: &[&str], origin: &str, method: Method) -> Option<String> {
+    let request = Request::builder()
+        .method(method)
+        .uri("/api/sessions")
+        .header(header::ORIGIN, origin)
+        .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+        .header(header::AUTHORIZATION, format!("Bearer {KEY}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = create_router(state(origins, None))
+        .oneshot(request)
+        .await
+        .unwrap();
+    response
+        .headers()
+        .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+        .map(|value| value.to_str().unwrap().to_string())
+}
+
+#[tokio::test]
+async fn without_origins_no_other_site_is_allowed() {
+    for method in [Method::GET, Method::OPTIONS] {
+        assert_eq!(allowed(&[], OTHER_SITE, method).await, None);
+    }
+}
+
+#[tokio::test]
+async fn only_a_listed_origin_is_allowed() {
+    let origins = ["https://app.example.com"];
+    for method in [Method::GET, Method::OPTIONS] {
+        assert_eq!(
+            allowed(&origins, origins[0], method.clone()).await,
+            Some(origins[0].to_string())
+        );
+        assert_ne!(
+            allowed(&origins, OTHER_SITE, method).await.as_deref(),
+            Some(OTHER_SITE)
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unusable_origin_does_not_open_the_api() {
+    for origins in [["bad\norigin"], ["*"], ["null"]] {
+        assert_eq!(allowed(&origins, OTHER_SITE, Method::GET).await, None);
+        assert_eq!(allowed(&origins, "null", Method::GET).await, None);
+    }
+}
+
+#[test]
+fn a_server_config_without_a_key_or_with_a_bad_origin_is_refused() {
+    let config = |api_key: &str, origin: &str| ServerConfig {
+        api_key: api_key.to_string(),
+        allowed_origins: vec![origin.to_string()],
+        ..ServerConfig::default()
+    };
+    assert!(ServerConfig::default().validate().is_err());
+    assert!(config(" ", "https://app.example.com").validate().is_err());
+    assert!(config(KEY, "*").validate().is_err());
+    assert!(config(KEY, "https://app.example.com").validate().is_ok());
 }
 
 #[tokio::test]

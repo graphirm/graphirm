@@ -115,7 +115,7 @@ pub struct ServerConfig {
     pub port: u16,
     /// Required for `graphirm serve` — passed into [`AppState::api_key`].
     pub api_key: String,
-    /// Origins for CORS allowlist; empty = permissive `Any` (local dev).
+    /// Origins of other sites that may use the API from a browser; empty = none.
     pub allowed_origins: Vec<String>,
 }
 
@@ -137,6 +137,17 @@ impl ServerConfig {
             api_key: String::new(),
             allowed_origins: vec![],
         })
+    }
+
+    /// Refuse an empty key and unusable origins. [`start_server`] calls this first.
+    ///
+    /// # Errors
+    /// Returns [`ServerError::Config`] with what to change.
+    pub fn validate(&self) -> Result<(), ServerError> {
+        access::check_api_key(&self.api_key)?;
+        self.allowed_origins
+            .iter()
+            .try_for_each(|origin| access::check_origin(origin))
     }
 }
 
@@ -164,6 +175,8 @@ pub async fn start_server(
     memory_retriever: Option<Arc<MemoryRetriever>>,
     web_dir: Option<PathBuf>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    server_config.validate()?;
+
     let (event_tx, _) = broadcast::channel::<SseEvent>(1024);
 
     // A session still `active` was killed mid-run by a previous process.

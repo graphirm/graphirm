@@ -28,7 +28,7 @@ use graphirm_graph::{
     Direction, EdgeId, EdgeType, GraphEdge, GraphNode, NodeId, NodeType, TaskStatus,
 };
 
-use crate::access::add_web_app_policy;
+use crate::access::{add_web_app_policy, check_origin};
 use crate::error::ServerError;
 use crate::middleware::{api_key_auth, request_logging};
 use crate::sse::{sse_handler, sse_session_handler};
@@ -278,24 +278,23 @@ pub fn create_router(state: AppState) -> Router {
     router
 }
 
+/// Other sites may use the API only when listed. An entry that is not an origin is left out, never widened to "any":
+/// `serve` refuses it at start.
 fn build_cors_layer(allowed_origins: &[String]) -> CorsLayer {
     let origins: Vec<axum::http::HeaderValue> = allowed_origins
         .iter()
-        .filter_map(|o| o.trim().parse().ok())
+        .filter(|origin| check_origin(origin).is_ok())
+        .filter_map(|origin| origin.parse().ok())
         .collect();
 
     if origins.is_empty() {
-        CorsLayer::new()
-            .allow_origin(Any)
-            .allow_methods(Any)
-            .allow_headers(Any)
-    } else {
-        tracing::info!(count = origins.len(), "CORS allowlist active");
-        CorsLayer::new()
-            .allow_origin(AllowOrigin::list(origins))
-            .allow_methods(Any)
-            .allow_headers(Any)
+        return CorsLayer::new();
     }
+    tracing::info!(count = origins.len(), "CORS allowlist active");
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::list(origins))
+        .allow_methods(Any)
+        .allow_headers(Any)
 }
 
 async fn fallback_not_found() -> StatusCode {
@@ -3260,7 +3259,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_cors_headers_present() {
-        let app = create_router(test_app_state());
+        let mut state = test_app_state();
+        state.allowed_origins = vec!["http://localhost:3001".to_string()];
+        let app = create_router(state);
 
         let response = app
             .oneshot(
