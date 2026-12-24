@@ -202,3 +202,14 @@ async fn modify_runs_the_changed_arguments() {
     assert_eq!(server.runs(), 1);
     assert_eq!(*server.bash.last.lock().unwrap(), changed);
 }
+
+/// Approving would run the original arguments, which is not what the human asked for.
+#[tokio::test]
+async fn approve_with_changed_arguments_is_refused() {
+    let server = Server::with_a_bash_call().await;
+    server.wait_for_the_request().await;
+    let body = json!({"action": "approve", "modified_args": {"command": "pwd"}});
+    assert_eq!(server.answer(body).await, StatusCode::BAD_REQUEST);
+    server.wait_for_the_request().await;
+    assert_eq!(server.runs(), 0);
+}

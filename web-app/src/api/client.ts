@@ -1,3 +1,4 @@
+import type { ApprovalAnswer } from '../chat/approval';
 import type { ReplyScores } from '../chat/replyHints';
 import type { GraphData, GraphNode, Message, Session, ToolCall } from '../types/graph';
 import { getApiKey, keyRefused } from './apiKey';
@@ -268,13 +269,11 @@ export const api = {
   nodeAction: (
     sessionId: string,
     nodeId: string,
-    action: 'approve' | 'reject',
-    reason?: string,
-    modifiedArgs?: string,
+    answer: ApprovalAnswer,
   ): Promise<void> =>
     apiFetch(`/api/graph/${sessionId}/node/${nodeId}/action`, {
       method: 'POST',
-      body: JSON.stringify({ action, reason, modified_args: modifiedArgs }),
+      body: JSON.stringify(answer),
     }),
 
   createAnnotation: (

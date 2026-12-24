@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cardAfterAnswer, cardAfterCheck } from './approval.ts';
+import { cardAfterAnswer, cardAfterCheck, editedArguments } from './approval.ts';
 
 const card = (node_id: string) => ({
   node_id,
@@ -29,4 +29,10 @@ test('answering one card does not remove the next', () => {
   const next = card('n2');
   assert.equal(cardAfterAnswer(card('n1'), 'n1'), null);
   assert.equal(cardAfterAnswer(next, 'n1'), next);
+});
+
+test('edited arguments are sent as JSON, not as text', () => {
+  assert.deepEqual(editedArguments('{"command":"pwd"}', { command: 'ls' }), { command: 'pwd' });
+  assert.throws(() => editedArguments('{"command":', { command: 'ls' }));
+  assert.equal(editedArguments('plain', 'text'), 'plain');
 });

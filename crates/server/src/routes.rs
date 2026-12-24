@@ -1385,6 +1385,12 @@ async fn node_action(
 
     let nid = NodeId::from(node_id.as_str());
     let decision = match body.action {
+        // Approving runs the original arguments, so changed ones must not be dropped in silence.
+        NodeAction::Approve if body.modified_args.is_some() => {
+            return Err(ServerError::BadRequest(
+                "modified_args needs the action modify".to_string(),
+            ));
+        }
         NodeAction::Approve => HitlDecision::Approve,
         NodeAction::Reject => {
             let reason = body

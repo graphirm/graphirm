@@ -32,6 +32,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 
+- **"Approve Modified" in the web app ran the original command.** The app sent the changed arguments with `approve`, which
+  ignores them. It now sends `modify`, and the server refuses `approve` with changed arguments.
 - **A waiting approval was lost when the page was reloaded or the connection dropped.** Sessions now report it as
   `pending_approval`, and the web app shows the card again. An approval that follows another one closely no longer
   disappears, and an answer sent right after the event no longer fails.

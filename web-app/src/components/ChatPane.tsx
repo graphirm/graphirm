@@ -39,7 +39,7 @@ interface ChatPaneProps {
   onAbort: () => void;
   onApprove: (nodeId: string) => void;
   onReject: (nodeId: string, reason?: string) => void;
-  onModify: (nodeId: string, modifiedArgs: string) => void;
+  onModify: (nodeId: string, modifiedArgs: unknown) => void;
   onClearSteer: () => void;
   chatCollapsed?: boolean;
   onToggleCollapse?: () => void;

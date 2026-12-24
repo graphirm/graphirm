@@ -39,7 +39,7 @@ interface UseSessionReturn {
   abortSession: () => Promise<void>;
   approveAction: (nodeId: string) => Promise<void>;
   rejectAction: (nodeId: string, reason?: string) => Promise<void>;
-  modifyAction: (nodeId: string, modifiedArgs: string) => Promise<void>;
+  modifyAction: (nodeId: string, modifiedArgs: unknown) => Promise<void>;
   pauseSession: () => Promise<void>;
   resumeSession: () => Promise<void>;
   autoApprove: boolean;
@@ -302,22 +302,22 @@ export function useSession(): UseSessionReturn {
   const approveAction = useCallback(async (nodeId: string) => {
     const session = currentSessionRef.current;
     if (!session) return;
-    await api.nodeAction(session.id, nodeId, 'approve');
+    await api.nodeAction(session.id, nodeId, { action: 'approve' });
     setPendingApproval(now => cardAfterAnswer(now, nodeId));
   }, []);
 
   const rejectAction = useCallback(async (nodeId: string, reason?: string) => {
     const session = currentSessionRef.current;
     if (!session) return;
-    await api.nodeAction(session.id, nodeId, 'reject', reason);
+    await api.nodeAction(session.id, nodeId, { action: 'reject', reason });
     setPendingApproval(now => cardAfterAnswer(now, nodeId));
     setIsThinking(false);
   }, []);
 
-  const modifyAction = useCallback(async (nodeId: string, modifiedArgs: string) => {
+  const modifyAction = useCallback(async (nodeId: string, modifiedArgs: unknown) => {
     const session = currentSessionRef.current;
     if (!session) return;
-    await api.nodeAction(session.id, nodeId, 'approve', undefined, modifiedArgs);
+    await api.nodeAction(session.id, nodeId, { action: 'modify', modified_args: modifiedArgs });
     setPendingApproval(now => cardAfterAnswer(now, nodeId));
   }, []);
 

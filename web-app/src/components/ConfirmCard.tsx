@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { editedArguments } from '../chat/approval';
 import { confirmSections } from '../chat/confirmBody';
 import type { PendingApproval } from '../types/graph';
 import styles from '../styles/chat.module.css';
@@ -7,7 +8,7 @@ export interface ConfirmCardProps {
   approval: PendingApproval;
   onApprove: (nodeId: string) => void;
   onReject: (nodeId: string, reason?: string) => void;
-  onModify: (nodeId: string, modifiedArgs: string) => void;
+  onModify: (nodeId: string, modifiedArgs: unknown) => void;
   /** Session abort. Hidden when the caller has no abort callback. */
   onAbort?: () => void;
   className?: string;
@@ -28,6 +29,19 @@ export function ConfirmCard({
       ? approval.arguments
       : JSON.stringify(approval.arguments, null, 2),
   );
+
+  const [notJson, setNotJson] = useState(false);
+  const approveModified = () => {
+    let args: unknown;
+    try {
+      args = editedArguments(modifiedArgs, approval.arguments);
+    } catch {
+      setNotJson(true);
+      return;
+    }
+    setNotJson(false);
+    onModify(approval.node_id, args);
+  };
 
   const sections = confirmSections(approval.tool_name, approval.arguments);
   const pIrreversible = approval.hitl_judge?.p_irreversible;
@@ -82,8 +96,13 @@ export function ConfirmCard({
             onChange={e => setModifiedArgs(e.target.value)}
             rows={6}
           />
+          {notJson && (
+            <div className={styles.hitlNote} role="alert">
+              The changed arguments are not valid JSON. Nothing was sent.
+            </div>
+          )}
           <div className={styles.hitlActions}>
-            <button className={styles.hitlApprove} onClick={() => onModify(approval.node_id, modifiedArgs)}>
+            <button className={styles.hitlApprove} onClick={approveModified}>
               Approve Modified
             </button>
             <button className="secondary" onClick={() => setMode('idle')}>Cancel</button>
