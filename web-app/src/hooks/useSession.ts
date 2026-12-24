@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api/client';
 import { SseClient } from '../api/sse';
+import { cardAfterAnswer, cardAfterCheck } from '../chat/approval';
 import type {
   GraphData,
   GraphEdge,
@@ -62,6 +63,8 @@ export function useSession(): UseSessionReturn {
   // Track current session ID in a ref so callbacks always see the latest value.
   const currentSessionRef = useRef<Session | null>(null);
   currentSessionRef.current = currentSession;
+  const pendingApprovalRef = useRef<PendingApproval | null>(null);
+  pendingApprovalRef.current = pendingApproval;
 
   const patchGraphData = useCallback((incomingNodes: GraphNode[], incomingEdges: GraphEdge[]) => {
     setGraphData(prev => {
@@ -107,6 +110,19 @@ export function useSession(): UseSessionReturn {
     }
   }, [commitMessages]);
 
+  /** The event that announces an approval is sent once. A page that missed it asks the server. */
+  const checkPendingApproval = useCallback(async (sessionId: string) => {
+    const before = pendingApprovalRef.current;
+    try {
+      const { pending_approval: waiting } = await api.getSession(sessionId);
+      if (currentSessionRef.current?.id !== sessionId) return;
+      const reported = waiting ? { ...waiting, session_id: sessionId } : null;
+      setPendingApproval(now => cardAfterCheck(before, now, reported));
+    } catch (err) {
+      console.error('Failed to check for a waiting approval:', err);
+    }
+  }, []);
+
   const subscribeSse = useCallback((sessionId: string) => {
     sseRef.current?.unsubscribe();
     const client = new SseClient((ev) => {
@@ -115,6 +131,7 @@ export function useSession(): UseSessionReturn {
       } else if (ev.event === 'agent_end' || ev.event === 'error') {
         setIsThinking(false);
         setStreamingMessage(null);
+        setPendingApproval(null);
         if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
         const clearLive = ev.event === 'agent_end';
         refreshTimerRef.current = setTimeout(() => {
@@ -185,10 +202,10 @@ export function useSession(): UseSessionReturn {
         const payload = ev.data?.data ?? ev.data;
         setPendingApproval({ ...payload, session_id: sessionId } as PendingApproval);
       }
-    });
+    }, () => void checkPendingApproval(sessionId));
     client.subscribe(sessionId);
     sseRef.current = client;
-  }, [refresh, patchGraphData, commitMessages]);
+  }, [refresh, patchGraphData, commitMessages, checkPendingApproval]);
 
   const selectSession = useCallback(async (id: string) => {
     const session = sessions.find(s => s.id === id) ?? { id } as Session;
@@ -286,14 +303,14 @@ export function useSession(): UseSessionReturn {
     const session = currentSessionRef.current;
     if (!session) return;
     await api.nodeAction(session.id, nodeId, 'approve');
-    setPendingApproval(null);
+    setPendingApproval(now => cardAfterAnswer(now, nodeId));
   }, []);
 
   const rejectAction = useCallback(async (nodeId: string, reason?: string) => {
     const session = currentSessionRef.current;
     if (!session) return;
     await api.nodeAction(session.id, nodeId, 'reject', reason);
-    setPendingApproval(null);
+    setPendingApproval(now => cardAfterAnswer(now, nodeId));
     setIsThinking(false);
   }, []);
 
@@ -301,7 +318,7 @@ export function useSession(): UseSessionReturn {
     const session = currentSessionRef.current;
     if (!session) return;
     await api.nodeAction(session.id, nodeId, 'approve', undefined, modifiedArgs);
-    setPendingApproval(null);
+    setPendingApproval(now => cardAfterAnswer(now, nodeId));
   }, []);
 
   const pauseSession = useCallback(async () => {

@@ -552,6 +552,7 @@ async fn create_session(
         tokens_used: session.llm_tokens_used(),
         max_session_tokens: session.agent_config.max_session_tokens,
         auto_approve: hitl.is_auto_approve(),
+        pending_approval: None,
     };
 
     let handle = SessionHandle {
@@ -580,7 +581,7 @@ async fn get_session(
         .get(&key)
         .ok_or_else(|| ServerError::NotFound(format!("Session not found: {id}")))?;
 
-    Ok(Json(session_handle_to_response(&id, handle)))
+    Ok(Json(session_handle_to_response(&id, handle).await))
 }
 
 /// `PATCH /api/sessions/:id` — rename a session.
@@ -612,7 +613,7 @@ async fn rename_session(
             .write()
             .unwrap_or_else(|e| e.into_inner()) = name.clone();
 
-        let response = session_handle_to_response(&id, handle);
+        let response = session_handle_to_response(&id, handle).await;
         (handle.session.clone(), response)
     }; // sessions read lock released here
 
@@ -638,10 +639,10 @@ async fn list_sessions(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<SessionResponse>>, ServerError> {
     let sessions = state.sessions.read().await;
-    let responses: Vec<SessionResponse> = sessions
-        .iter()
-        .map(|(id, handle)| session_handle_to_response(&id.to_string(), handle))
-        .collect();
+    let mut responses = Vec::with_capacity(sessions.len());
+    for (id, handle) in sessions.iter() {
+        responses.push(session_handle_to_response(&id.to_string(), handle).await);
+    }
 
     Ok(Json(responses))
 }
@@ -2231,7 +2232,7 @@ fn session_workspace_path(config: &graphirm_agent::AgentConfig) -> Option<String
         .map(|p| p.display().to_string())
 }
 
-fn session_handle_to_response(id: &str, handle: &SessionHandle) -> SessionResponse {
+async fn session_handle_to_response(id: &str, handle: &SessionHandle) -> SessionResponse {
     let name = handle
         .display_name
         .read()
@@ -2249,6 +2250,7 @@ fn session_handle_to_response(id: &str, handle: &SessionHandle) -> SessionRespon
         tokens_used: handle.session.llm_tokens_used(),
         max_session_tokens: handle.session.agent_config.max_session_tokens,
         auto_approve: handle.hitl.is_auto_approve(),
+        pending_approval: handle.hitl.pending_approval().await,
     }
 }
 
@@ -3722,11 +3724,17 @@ mod tests {
         let created: SessionResponse = serde_json::from_slice(&body).unwrap();
 
         // Register a pending gate for node "n1" before the handler calls resolve().
-        let node_id = NodeId::from("n1");
         let rx = {
             let sessions = state.sessions.read().await;
             let key = SessionId::from(created.id.as_str());
-            sessions.get(&key).unwrap().hitl.gate(&node_id).await
+            let request = graphirm_agent::PendingApproval {
+                node_id: "n1".to_string(),
+                tool_name: "bash".to_string(),
+                arguments: serde_json::json!({}),
+                is_pause: false,
+                hitl_judge: None,
+            };
+            sessions.get(&key).unwrap().hitl.gate(request).await
         };
 
         // POST approve action

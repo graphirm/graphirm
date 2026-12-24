@@ -6,6 +6,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use graphirm_agent::PendingApproval;
 use graphirm_graph::{GraphEdge, GraphNode, TaskStatus};
 
 // ── Newtypes ──────────────────────────────────────────────────────────────────
@@ -318,6 +319,10 @@ pub struct SessionResponse {
     /// `[agent] default_auto_approve`; toggled via `POST /api/sessions/:id/auto-approve`.
     #[serde(default)]
     pub auto_approve: bool,
+    /// The tool call or pause that waits for a human now. Lets a client that missed the
+    /// `awaiting_approval` event, for example because its page was reloaded, still answer it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_approval: Option<PendingApproval>,
 }
 
 /// Request body for `PATCH /api/sessions/:id`.
@@ -643,6 +648,7 @@ mod tests {
             tokens_used: 0,
             max_session_tokens: None,
             auto_approve: true,
+            pending_approval: None,
         };
         let json = serde_json::to_string(&session).unwrap();
         let back: SessionResponse = serde_json::from_str(&json).unwrap();

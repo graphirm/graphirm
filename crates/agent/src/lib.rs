@@ -43,7 +43,7 @@ pub use delegate::SubagentTool;
 pub use error::AgentError;
 pub use event::{AgentEvent, EventBus};
 pub use event_sink::EventBusSink;
-pub use hitl::{HitlDecision, HitlGate, JudgeOutcome, is_destructive_tool};
+pub use hitl::{HitlDecision, HitlGate, JudgeOutcome, PendingApproval, is_destructive_tool};
 pub use hitl_judge::{DestructiveJudge, JudgeVerdict, build_judge};
 pub use import::{
     cursor::ParsedTranscript, cursor::ParsedTurn, cursor::parse_transcript,

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, oneshot};
 
 use graphirm_graph::nodes::NodeId;
@@ -44,11 +45,29 @@ pub enum HitlDecision {
     Modify(serde_json::Value),
 }
 
+/// What a waiting gate asks a human. Same fields as the `awaiting_approval` event, so that a client that
+/// missed the event can still show the request and answer it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PendingApproval {
+    /// Key for [`HitlGate::resolve`]: the tool call, or the session for a manual pause.
+    pub node_id: String,
+    pub tool_name: String,
+    pub arguments: serde_json::Value,
+    pub is_pause: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hitl_judge: Option<serde_json::Value>,
+}
+
+struct Waiting {
+    request: PendingApproval,
+    answer: oneshot::Sender<HitlDecision>,
+}
+
 /// Shared gate between the agent loop (awaits) and the server route (resolves).
 ///
 /// Clone the `Arc<HitlGate>` — one copy into `Session`, one into `SessionHandle`.
 pub struct HitlGate {
-    pending: Mutex<HashMap<String, oneshot::Sender<HitlDecision>>>,
+    pending: Mutex<HashMap<String, Waiting>>,
     paused: AtomicBool,
     auto_approve: AtomicBool,
     /// No human can answer a pause (session created with `auto_approve: true`).
@@ -132,18 +151,30 @@ impl HitlGate {
         Some(outcome)
     }
 
-    /// Register a pending gate for `node_id` and return the receiver the
-    /// agent loop should await.
-    pub async fn gate(&self, node_id: &NodeId) -> oneshot::Receiver<HitlDecision> {
-        let (tx, rx) = oneshot::channel();
-        self.pending.lock().await.insert(node_id.0.clone(), tx);
+    /// Register a pending gate and return the receiver the agent loop should await.
+    /// Register before announcing the request, or a quick answer finds no gate.
+    pub async fn gate(&self, request: PendingApproval) -> oneshot::Receiver<HitlDecision> {
+        let (answer, rx) = oneshot::channel();
+        let mut pending = self.pending.lock().await;
+        pending.retain(|_, waiting| !waiting.answer.is_closed());
+        pending.insert(request.node_id.clone(), Waiting { request, answer });
         rx
+    }
+
+    /// The request that waits for an answer, if any. The agent loop asks one at a time. A gate whose
+    /// loop was cancelled no longer counts.
+    pub async fn pending_approval(&self) -> Option<PendingApproval> {
+        let pending = self.pending.lock().await;
+        pending
+            .values()
+            .find(|waiting| !waiting.answer.is_closed())
+            .map(|waiting| waiting.request.clone())
     }
 
     /// Resolve a pending gate. Returns `true` if a gate was found and sent to.
     pub async fn resolve(&self, node_id: &NodeId, decision: HitlDecision) -> bool {
-        if let Some(tx) = self.pending.lock().await.remove(&node_id.0) {
-            tx.send(decision).is_ok()
+        if let Some(waiting) = self.pending.lock().await.remove(&node_id.0) {
+            waiting.answer.send(decision).is_ok()
         } else {
             false
         }
@@ -197,11 +228,39 @@ mod tests {
         assert!(!is_destructive_tool("find"));
     }
 
+    fn request(node_id: &str) -> PendingApproval {
+        PendingApproval {
+            node_id: node_id.to_string(),
+            tool_name: "bash".to_string(),
+            arguments: serde_json::json!({"command": "ls"}),
+            is_pause: false,
+            hitl_judge: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn pending_approval_is_reported_until_answered() {
+        let gate = HitlGate::new();
+        assert_eq!(gate.pending_approval().await, None);
+        let _rx = gate.gate(request("n1")).await;
+        assert_eq!(gate.pending_approval().await, Some(request("n1")));
+        gate.resolve(&NodeId::from("n1"), HitlDecision::Approve)
+            .await;
+        assert_eq!(gate.pending_approval().await, None);
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_wait_is_not_reported() {
+        let gate = HitlGate::new();
+        drop(gate.gate(request("n1")).await);
+        assert_eq!(gate.pending_approval().await, None);
+    }
+
     #[tokio::test]
     async fn gate_and_resolve_approve() {
         let gate = HitlGate::new();
         let node_id = NodeId::from("n1");
-        let rx = gate.gate(&node_id).await;
+        let rx = gate.gate(request("n1")).await;
         let resolved = gate.resolve(&node_id, HitlDecision::Approve).await;
         assert!(resolved);
         let decision = rx.await.unwrap();
@@ -342,7 +401,7 @@ mod tests {
         let gate = Arc::new(HitlGate::new());
         let gate2 = gate.clone();
         let node_id = NodeId::from("concurrent");
-        let rx = gate.gate(&node_id).await;
+        let rx = gate.gate(request("concurrent")).await;
         let node_id2 = node_id.clone();
         tokio::spawn(async move {
             gate2.resolve(&node_id2, HitlDecision::Approve).await;

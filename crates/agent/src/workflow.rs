@@ -19,7 +19,7 @@ use tracing::info;
 use crate::error::AgentError;
 use crate::event::{AgentEvent, EventBus};
 use crate::event_sink::EventBusSink;
-use crate::hitl::HitlDecision;
+use crate::hitl::{HitlDecision, HitlGate, PendingApproval};
 use crate::session::Session;
 
 fn flush_text_segment(text_buf: &mut String, parts: &mut Vec<ContentPart>) {
@@ -1290,15 +1290,14 @@ async fn run_tool_calls(
         let decision = if auto_approved {
             HitlDecision::Approve
         } else {
-            events.emit(AgentEvent::AwaitingApproval {
-                node_id: gate_key.clone(),
+            let request = PendingApproval {
+                node_id: gate_key.to_string(),
                 tool_name: name.clone(),
                 arguments: arguments.clone(),
                 is_pause: false,
                 hitl_judge: judge_outcome.as_ref().map(|o| o.to_metadata()),
-            });
-
-            let rx = hitl.gate(&gate_key).await;
+            };
+            let rx = ask_human(hitl, request, events).await;
 
             tokio::select! {
                 result = rx => match result {
@@ -1716,6 +1715,23 @@ fn last_tool_errored(chain: &[graphirm_graph::nodes::GraphNode]) -> bool {
         })
         .and_then(|n| n.metadata.get("is_error").and_then(|v| v.as_bool()))
         .unwrap_or(false)
+}
+
+/// Open the gate, then announce it, so that an answer to the event always finds the gate.
+async fn ask_human(
+    hitl: &HitlGate,
+    request: PendingApproval,
+    events: &EventBus,
+) -> tokio::sync::oneshot::Receiver<HitlDecision> {
+    let rx = hitl.gate(request.clone()).await;
+    events.emit(AgentEvent::AwaitingApproval {
+        node_id: NodeId::from(request.node_id.as_str()),
+        tool_name: request.tool_name,
+        arguments: request.arguments,
+        is_pause: request.is_pause,
+        hitl_judge: request.hitl_judge,
+    });
+    rx
 }
 
 async fn emit_graph_update(
@@ -2392,14 +2408,14 @@ async fn run_agent_loop_inner(
         // Check manual pause flag before starting each turn.
         if let Some(ref hitl) = session.hitl {
             while hitl.is_paused() {
-                events.emit(AgentEvent::AwaitingApproval {
-                    node_id: session.id.clone(),
+                let request = PendingApproval {
+                    node_id: session.id.to_string(),
                     tool_name: "pause".to_string(),
                     arguments: serde_json::json!({}),
                     is_pause: true,
                     hitl_judge: None,
-                });
-                let rx = hitl.gate(&session.id).await;
+                };
+                let rx = ask_human(hitl, request, events).await;
                 tokio::select! {
                     _ = rx => { /* unblocked by resume */ }
                     _ = cancel.cancelled() => {
@@ -3098,7 +3114,6 @@ mod tests {
     use super::*;
     use crate::config::AgentConfig;
     use crate::error::AgentError;
-    use crate::hitl::{HitlDecision, HitlGate};
     use graphirm_graph::edges::EdgeType;
     use graphirm_graph::nodes::NodeType;
     use graphirm_graph::{Direction, GraphStore};

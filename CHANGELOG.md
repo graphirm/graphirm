@@ -32,6 +32,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 
+- **A waiting approval was lost when the page was reloaded or the connection dropped.** Sessions now report it as
+  `pending_approval`, and the web app shows the card again. An approval that follows another one closely no longer
+  disappears, and an answer sent right after the event no longer fails.
 - **Workflow and multi-agent tests hang indefinitely** — root cause was a connection pool deadlock in `GraphStore::list_recent_nodes`. The method held the single r2d2 pool connection while calling `get_node()` in a loop, which tried to acquire a second connection from the same pool — deadlocking the calling thread. Fixed by rewriting the method as a single SQL query that fetches all five columns at once (matching the pattern already used in `get_agent_nodes`). This unblocked all 136 agent unit tests and all 59 server unit tests; `cargo test --lib` across the workspace now completes in under 0.3 s per crate.
 
 - **VS Code/Cursor extension panel fails on new session** — two root causes corrected:

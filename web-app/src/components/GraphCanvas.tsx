@@ -673,6 +673,7 @@ function GraphCanvasInner({
         )}
         {pendingApproval && !pendingApproval.is_pause && onApprove && onReject && onModify && (
           <HitlOverlay
+            key={pendingApproval.node_id}
             approval={pendingApproval}
             onApprove={onApprove}
             onReject={onReject}

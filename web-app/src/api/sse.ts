@@ -26,10 +26,13 @@ export interface SseEvent {
 
 export class SseClient {
   private _onEvent: (event: SseEvent) => void;
+  private _onOpen: () => void;
   private _source: EventSource | null = null;
 
-  constructor(onEvent: (event: SseEvent) => void) {
+  /** `onOpen` runs on every connection, also after a lost one: events in between are gone. */
+  constructor(onEvent: (event: SseEvent) => void, onOpen: () => void) {
     this._onEvent = onEvent;
+    this._onOpen = onOpen;
   }
 
   subscribe(sessionId: string): void {
@@ -51,6 +54,7 @@ export class SseClient {
       });
     }
 
+    this._source.onopen = () => this._onOpen();
     this._source.onerror = () => {
       // EventSource reconnects automatically; no action needed.
     };
