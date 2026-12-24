@@ -1,6 +1,6 @@
-Now I'll create the main stories/features for HireKey.ai. Let me create a structured plan:
+Now I'll create the main stories/features for Sample App. Let me create a structured plan:
 
-HireKey.ai - AI-Powered Job Application Platform
+Sample App - AI-Powered Job Application Platform
 Vision & Value Proposition
 A centralized platform where users can prepare job applications, securely store their professional data, and reuse/adapt applications for multiple opportunities with AI assistance.
 
