@@ -16,7 +16,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
-authors = ["Consoul <team@consoul.dev>"]
+authors = ["Christos Grigoras"]
 
 [package]
 name = "graphirm"
