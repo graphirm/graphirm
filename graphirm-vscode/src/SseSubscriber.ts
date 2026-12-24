@@ -52,6 +52,9 @@ export class SseSubscriber implements vscode.Disposable {
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
+      // Kept across reads: one event can arrive in several pieces.
+      let eventName = '';
+      let dataLine = '';
 
       while (true) {
         const { done, value } = await reader.read();
@@ -60,9 +63,6 @@ export class SseSubscriber implements vscode.Disposable {
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split('\n');
         buffer = lines.pop() ?? '';
-
-        let eventName = '';
-        let dataLine = '';
 
         for (const line of lines) {
           if (line.startsWith('event:')) {

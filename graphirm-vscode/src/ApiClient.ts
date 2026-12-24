@@ -53,6 +53,16 @@ export interface GraphData {
   edges: GraphEdge[];
 }
 
+/** A click on an approval card or on the pause button. */
+export interface HitlDecision {
+  session_id: string;
+  action: 'approve' | 'reject' | 'modify' | 'pause' | 'resume';
+  /** The waiting tool call. Pause and resume are about the whole session. */
+  node_id?: string;
+  reason?: string;
+  modified_args?: unknown;
+}
+
 function serverUrl(): string {
   return vscode.workspace
     .getConfiguration('graphirm')
@@ -110,6 +120,14 @@ export const ApiClient = {
 
   abortSession: (id: string) =>
     apiFetch<void>(`/api/sessions/${id}/abort`, { method: 'POST' }),
+
+  sendDecision: ({ session_id, node_id, ...body }: HitlDecision) =>
+    body.action === 'pause' || body.action === 'resume'
+      ? apiFetch<void>(`/api/sessions/${session_id}/${body.action}`, { method: 'POST' })
+      : apiFetch<void>(`/api/graph/${session_id}/node/${node_id}/action`, {
+          method: 'POST',
+          body: JSON.stringify(body),
+        }),
 
   getGraph: (id: string) => apiFetch<GraphData>(`/api/graph/${id}`),
 

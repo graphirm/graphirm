@@ -323,6 +323,9 @@ textarea {
   box-sizing: border-box;
 }
 
+.hitl-status { font-size: 12px; padding-top: 4px; }
+.hitl-status:empty { display: none; }
+.hitl-btn:disabled { opacity: 0.5; cursor: default; }
 .hitl-resolved { color: #9ca3af; font-style: italic; padding: 4px 0; }
 .hitl-resolved-card { border-color: #374151; background: #111; }
 

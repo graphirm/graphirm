@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
-import { ApiClient } from './ApiClient';
+import { ApiClient, HitlDecision } from './ApiClient';
 import { SseSubscriber } from './SseSubscriber';
 import { StatusBarManager } from './statusBar';
 
@@ -123,6 +123,16 @@ export class GraphirmPanel implements vscode.Disposable {
           this.statusBar.setStatus('idle');
           break;
         }
+        case 'hitl_decision': {
+          // The page shows the outcome, so it always gets one, also when the request fails.
+          const decision = msg.decision as HitlDecision;
+          const error = await ApiClient.sendDecision(decision).then(
+            () => undefined,
+            (err) => (err instanceof Error ? err.message : String(err))
+          );
+          this.post({ type: 'hitl_result', decision, error });
+          break;
+        }
         case 'get_node': {
           const node = await ApiClient.getNode(
             msg.session_id as string,
@@ -178,12 +188,6 @@ export class GraphirmPanel implements vscode.Disposable {
     const mediaUri = this.panel.webview.asWebviewUri(vscode.Uri.file(mediaPath));
     html = html.replace(/\{\{mediaUri\}\}/g, mediaUri.toString());
     html = html.replace(/\{\{cspSource\}\}/g, this.panel.webview.cspSource);
-
-    const cfg = vscode.workspace.getConfiguration('graphirm');
-    const serverUrl = cfg.get<string>('serverUrl', 'http://localhost:5555');
-    const apiKey = cfg.get<string>('apiKey', '');
-    const boot = `<script>window.__GRAPHIRM_SERVER__=${JSON.stringify(serverUrl)};window.__GRAPHIRM_API_KEY__=${JSON.stringify(apiKey)};</script>`;
-    html = html.replace('</body>', `${boot}\n</body>`);
     return html;
   }
 

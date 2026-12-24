@@ -20,12 +20,21 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: web-app/package-lock.json
+          cache-dependency-path: |
+            web-app/package-lock.json
+            graphirm-vscode/package-lock.json
       - name: Test and build the web app
         working-directory: web-app
         run: |
           npm ci
           node --test 'src/**/*.test.ts'
+          npm run build
+      - name: Test and build the extension (its tests use the web app's jsdom)
+        working-directory: graphirm-vscode
+        run: |
+          npm ci
+          npx tsc --noEmit -p .
+          node --test 'test/*.test.mjs'
           npm run build
       - uses: dtolnay/rust-toolchain@stable
         with:
