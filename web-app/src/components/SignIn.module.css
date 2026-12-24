@@ -1,0 +1,56 @@
+.page {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.box {
+  width: 100%;
+  max-width: 360px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.title {
+  font-size: 20px;
+  margin: 0 0 8px;
+}
+
+.label {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* 16px keeps phones from zooming in when the field is focused. */
+.input {
+  font-size: 16px;
+  padding: 10px 12px;
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--surface-1);
+  color: var(--fg);
+  border: 1px solid var(--border-hover);
+  border-radius: 4px;
+}
+
+.help {
+  font-size: 13px;
+  color: var(--fg-muted);
+  margin: 0;
+}
+
+.error {
+  font-size: 14px;
+  color: var(--danger);
+  margin: 0;
+  min-height: 1.4em;
+}
+
+.submit {
+  font-size: 16px;
+  min-height: 44px;
+}

@@ -25,6 +25,10 @@ pub enum ServerError {
     #[error("Internal error: {0}")]
     Internal(String),
 
+    /// The server's own settings are unusable; it does not start.
+    #[error("{0}")]
+    Config(String),
+
     /// A graph store operation failed (500).
     #[error("Graph error: {0}")]
     Graph(#[from] graphirm_graph::GraphError),
@@ -39,7 +43,9 @@ impl IntoResponse for ServerError {
         let (status, message) = match self {
             ServerError::NotFound(msg) => (StatusCode::NOT_FOUND, msg),
             ServerError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg),
-            ServerError::Internal(msg) => (StatusCode::INTERNAL_SERVER_ERROR, msg),
+            ServerError::Internal(msg) | ServerError::Config(msg) => {
+                (StatusCode::INTERNAL_SERVER_ERROR, msg)
+            }
             ServerError::Graph(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
             ServerError::Agent(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         };

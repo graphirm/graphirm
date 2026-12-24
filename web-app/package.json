@@ -13,6 +13,7 @@
     "@dagrejs/dagre": "^1.0.4",
     "@vitejs/plugin-react": "^4.7.0",
     "@xyflow/react": "^12.10.1",
+    "dompurify": "^3.5.2",
     "highlight.js": "^11.11.1",
     "marked": "^15.0.7",
     "react": "^19.2.4",
@@ -22,6 +23,7 @@
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^4.7.0",
+    "jsdom": "^31.3.0",
     "typescript": "~5.8.3",
     "vite": "^6.2.2"
   }

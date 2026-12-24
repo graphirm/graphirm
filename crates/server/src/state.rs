@@ -44,7 +44,7 @@ pub struct AppState {
     pub web_dir: Option<PathBuf>,
     /// API key for `Authorization: Bearer` / `?token=` (empty = auth disabled, tests only).
     pub api_key: String,
-    /// CORS allowed origins; empty = allow any origin (local dev).
+    /// CORS allowed origins; empty = no other site.
     pub allowed_origins: Vec<String>,
     /// Isolates rate-limit buckets (tests use unique values; production uses `0`).
     pub rate_limit_shard: u64,

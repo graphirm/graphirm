@@ -28,6 +28,7 @@ use graphirm_graph::{
     Direction, EdgeId, EdgeType, GraphEdge, GraphNode, NodeId, NodeType, TaskStatus,
 };
 
+use crate::access::{add_web_app_policy, check_origin};
 use crate::error::ServerError;
 use crate::middleware::{api_key_auth, request_logging};
 use crate::sse::{sse_handler, sse_session_handler};
@@ -144,7 +145,7 @@ pub(crate) fn governor_error_response(error: GovernorError) -> Response<Body> {
 /// Middleware applied on the merged router (outermost → innermost):
 /// - [`TraceLayer`], request logging, [`CorsLayer`]
 ///
-/// `/api/health` and `/api/client-config` have no API key check and no rate limit. All other routes (including unknown
+/// `/api/health` has no API key check and no rate limit. All other routes (including unknown
 /// `/api/*` → 404) require `Authorization: Bearer` when an API key is configured, and are
 /// rate-limited per IP. SSE routes are rate-limited but hold long connections (each request
 /// still counts once at connect time).
@@ -170,9 +171,7 @@ pub fn create_router(state: AppState) -> Router {
         .expect("governor config")
     });
 
-    let health_router = Router::new()
-        .route("/api/health", get(health))
-        .route("/api/client-config", get(client_config));
+    let health_router = Router::new().route("/api/health", get(health));
 
     let main_router = Router::new()
         // Session management
@@ -268,30 +267,32 @@ pub fn create_router(state: AppState) -> Router {
         .with_state(state);
 
     if let Some(dir) = web_dir {
-        router = router.fallback_service(ServeDir::new(dir).append_index_html_on_directories(true));
+        let files = Router::new()
+            .fallback_service(ServeDir::new(dir).append_index_html_on_directories(true))
+            .layer(axum::middleware::map_response(add_web_app_policy));
+        router = router.fallback_service(files);
     }
 
     router
 }
 
+/// Other sites may use the API only when listed. An entry that is not an origin is left out, never widened to "any":
+/// `serve` refuses it at start.
 fn build_cors_layer(allowed_origins: &[String]) -> CorsLayer {
     let origins: Vec<axum::http::HeaderValue> = allowed_origins
         .iter()
-        .filter_map(|o| o.trim().parse().ok())
+        .filter(|origin| check_origin(origin).is_ok())
+        .filter_map(|origin| origin.parse().ok())
         .collect();
 
     if origins.is_empty() {
-        CorsLayer::new()
-            .allow_origin(Any)
-            .allow_methods(Any)
-            .allow_headers(Any)
-    } else {
-        tracing::info!(count = origins.len(), "CORS allowlist active");
-        CorsLayer::new()
-            .allow_origin(AllowOrigin::list(origins))
-            .allow_methods(Any)
-            .allow_headers(Any)
+        return CorsLayer::new();
     }
+    tracing::info!(count = origins.len(), "CORS allowlist active");
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::list(origins))
+        .allow_methods(Any)
+        .allow_headers(Any)
 }
 
 async fn fallback_not_found() -> StatusCode {
@@ -357,13 +358,6 @@ async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
         memory: memory.to_string(),
         compaction: compaction.to_string(),
     })
-}
-
-/// Same-origin bootstrap for the SPA: exposes the configured API key so the browser can send
-/// `Authorization: Bearer` without baking `VITE_API_KEY` at build time (Docker/Coolify).
-/// Security is identical to embedding the key in static JS. No auth on this route.
-async fn client_config(State(state): State<AppState>) -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "api_key": state.api_key.as_str() }))
 }
 
 /// `POST /api/sessions` — create a new session.
@@ -3256,7 +3250,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_cors_headers_present() {
-        let app = create_router(test_app_state());
+        let mut state = test_app_state();
+        state.allowed_origins = vec!["http://localhost:3001".to_string()];
+        let app = create_router(state);
 
         let response = app
             .oneshot(

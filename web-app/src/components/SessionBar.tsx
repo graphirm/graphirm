@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { signOut } from '../api/apiKey';
 import type { Session } from '../types/graph';
 import styles from './SessionBar.module.css';
 
@@ -157,6 +158,13 @@ export function SessionBar({
             </button>
           </>
         )}
+        <button
+          className={`secondary ${styles.btn11}`}
+          onClick={() => signOut()}
+          title="Forget the API key in this browser"
+        >
+          Sign out
+        </button>
       </div>
     </header>
   );

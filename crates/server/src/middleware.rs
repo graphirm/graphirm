@@ -60,7 +60,7 @@ pub async fn api_key_auth(State(state): State<AppState>, request: Request, next:
     }
 
     let path = request.uri().path();
-    if path == "/api/health" || path == "/api/client-config" {
+    if path == "/api/health" {
         return next.run(request).await;
     }
 

@@ -108,14 +108,28 @@ function appendMessage(msg, scroll = true) {
   div.appendChild(label);
 
   const content = document.createElement('div');
-  // marked.parse is safe here — content comes from our own server
-  content.innerHTML = msg.role === 'tool'
-    ? `<code>${escapeHtml(msg.content)}</code>`
-    : marked.parse(msg.content || '');
+  if (msg.role === 'tool') content.innerHTML = `<code>${escapeHtml(msg.content)}</code>`;
+  else content.append(...renderReply(msg.content || ''));
   div.appendChild(content);
 
   container.appendChild(div);
   if (scroll) container.scrollTop = container.scrollHeight;
+}
+
+/** A reply is not trusted: a script in it could read the key this page holds. Same rules as the web app. */
+function renderReply(text) {
+  const body = DOMPurify.sanitize(marked.parse(text), {
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: ['style', 'form', 'button', 'select', 'textarea'],
+    FORBID_ATTR: ['style'],
+    ALLOW_DATA_ATTR: false,
+    RETURN_DOM: true,
+  });
+  for (const input of body.querySelectorAll('input')) {
+    if (input.getAttribute('type') === 'checkbox') input.setAttribute('disabled', '');
+    else input.remove();
+  }
+  return body.childNodes;
 }
 
 function escapeHtml(str) {
