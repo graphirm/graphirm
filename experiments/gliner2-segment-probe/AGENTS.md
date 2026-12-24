@@ -30,8 +30,8 @@ Repeatable `KEY=VALUE` or a TOML file of `label = "description"` strings:
 
 ```bash
 cargo run -p gliner2-segment-probe --release -- \
-  --file fixtures/hirekey_planning_long.txt \
-  --descriptions-file fixtures/label_descriptions_hirekey.toml \
+  --file fixtures/sample_planning.txt \
+  --descriptions-file fixtures/label_descriptions_planning.toml \
   --min-confidence 0.5
 ```
 
@@ -43,9 +43,9 @@ Writes **before/after** in one file: `baseline.runs` (no descriptions) and `with
 
 ```bash
 cargo run -p gliner2-segment-probe --release -- \
-  --file fixtures/hirekey_planning_long.txt \
-  --descriptions-file fixtures/label_descriptions_hirekey.toml \
-  --sweep-json-out results/hirekey_planning_long-gliner2-sweep.json \
+  --file fixtures/sample_planning.txt \
+  --descriptions-file fixtures/label_descriptions_planning.toml \
+  --sweep-json-out results/sample_planning-gliner2-sweep-v2.json \
   --sweep-quiet
 ```
 
@@ -60,8 +60,10 @@ Single run: JSON array of `segment_type`, `content`, `start`, `end` (byte offset
 | Artifact | Fixture |
 |----------|---------|
 | `results/sample_planning-gliner2-sweep.json` | Short `sample_planning.txt`, **baseline only** (historical, pre–description CLI) |
-| `results/sample_planning-gliner2-sweep-v2.json` | Same short fixture, **baseline + with_descriptions** (`fixtures/label_descriptions_hirekey.toml`) |
-| `results/hirekey_planning_long-gliner2-sweep.json` | Long HireKey planning paste, **baseline + with_descriptions** |
+| `results/sample_planning-gliner2-sweep-v2.json` | Same short fixture, **baseline + with_descriptions** (`fixtures/label_descriptions_planning.toml`) |
+
+The product name in `sample_planning.txt` and in both results files was replaced with "Sample App" after the runs. It has
+the same length as the original, so the recorded positions still match, but a new run may score differently.
 
 ## How to test
 
