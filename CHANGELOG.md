@@ -29,9 +29,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Changed
 
 - **Sessions created over HTTP now ask before a destructive tool runs.** `default_auto_approve` is now `false`, in the
-  shipped config and   when the setting is missing. `bash`, `write`, `edit` and `delegate_pi` wait until someone approves the call. Sessions
-  restored after a restart ask too. **A script that prompts sessions now waits forever unless it answers the calls or
-  creates its sessions with `"auto_approve": true`.** To go back, set `default_auto_approve = true` under `[agent]`.
+  shipped config and when the setting is missing. `bash`, `write`, `edit` and `delegate_pi` wait until someone approves
+  the call. Sessions restored after a restart ask too. **A script that prompts sessions now waits forever unless it
+  answers the calls or creates its sessions with `"auto_approve": true`.** To turn asking off for all new sessions, set
+  `default_auto_approve = true` under `[agent]`.
 - **Default LLM provider switched to DeepSeek** — all hardcoded `anthropic/claude-sonnet-4-20250514` defaults replaced with `deepseek/deepseek-chat`. Affected: `config/default.toml`, `AgentConfig::default()`, CLI `--model` flag default, and server `GRAPHIRM_MODEL` fallback. Set `DEEPSEEK_API_KEY` in your environment (or `.env`) to use the defaults out of the box. Anthropic remains a fully supported provider; pass `--model anthropic/<model>` or set `GRAPHIRM_MODEL=anthropic/<model>` to use it.
 
 ### Fixed
