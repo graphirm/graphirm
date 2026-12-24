@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
-import hljs from './hljs-core';
+import { highlightCode } from '../../utils/safeHtml';
+import { SafeHtml } from '../SafeHtml';
 import 'highlight.js/styles/github-dark.css';
 
 interface CodeBodyProps {
@@ -9,12 +10,7 @@ interface CodeBodyProps {
 }
 
 export function CodeBody({ code, language, maxHeight = 400 }: CodeBodyProps) {
-  const highlighted = useMemo(() => {
-    if (language && hljs.getLanguage(language)) {
-      return hljs.highlight(code, { language }).value;
-    }
-    return hljs.highlightAuto(code).value;
-  }, [code, language]);
+  const highlighted = useMemo(() => highlightCode(code, language), [code, language]);
 
   return (
     <pre
@@ -31,11 +27,7 @@ export function CodeBody({ code, language, maxHeight = 400 }: CodeBodyProps) {
         margin: 0,
       }}
     >
-      <code
-        // eslint-disable-next-line react/no-danger
-        dangerouslySetInnerHTML={{ __html: highlighted }}
-        style={{ color: '#d4d4d4' }}
-      />
+      <SafeHtml as="code" html={highlighted} style={{ color: '#d4d4d4' }} />
     </pre>
   );
 }

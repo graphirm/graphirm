@@ -1,6 +1,7 @@
 import { useColumnChrome } from '../layout/shellChrome';
 import { MarkdownBody } from './nodes/MarkdownBody';
-import hljs from './nodes/hljs-core';
+import { SafeHtml } from './SafeHtml';
+import { highlightCode } from '../utils/safeHtml';
 import styles from '../styles/chat.module.css';
 
 export interface BlockViewProps {
@@ -40,8 +41,7 @@ export function BlockView({ kicker, content, state, n, title, items }: BlockView
           </>
         ) : kicker === 'code' ? (
           <pre className={styles.segmentPre}>
-            {/* eslint-disable-next-line react/no-danger */}
-            <code dangerouslySetInnerHTML={{ __html: hljs.highlightAuto(content).value }} />
+            <SafeHtml as="code" html={highlightCode(content)} />
           </pre>
         ) : (
           <MarkdownBody content={content} maxHeight={200} bounded={!column} />

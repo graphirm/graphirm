@@ -28,6 +28,7 @@ use graphirm_graph::{
     Direction, EdgeId, EdgeType, GraphEdge, GraphNode, NodeId, NodeType, TaskStatus,
 };
 
+use crate::access::add_web_app_policy;
 use crate::error::ServerError;
 use crate::middleware::{api_key_auth, request_logging};
 use crate::sse::{sse_handler, sse_session_handler};
@@ -268,7 +269,10 @@ pub fn create_router(state: AppState) -> Router {
         .with_state(state);
 
     if let Some(dir) = web_dir {
-        router = router.fallback_service(ServeDir::new(dir).append_index_html_on_directories(true));
+        let files = Router::new()
+            .fallback_service(ServeDir::new(dir).append_index_html_on_directories(true))
+            .layer(axum::middleware::map_response(add_web_app_policy));
+        router = router.fallback_service(files);
     }
 
     router

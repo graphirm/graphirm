@@ -4,6 +4,7 @@
 //! third-party integrations can manage sessions, submit prompts, query the
 //! graph, and stream real-time agent events.
 
+pub mod access;
 pub mod error;
 pub mod export;
 pub mod middleware;
