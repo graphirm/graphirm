@@ -1,23 +1,24 @@
 import type { ReplyScores } from '../chat/replyHints';
 import type { GraphData, GraphNode, Message, Session, ToolCall } from '../types/graph';
-import { getApiKey } from './apiKey';
+import { getApiKey, keyRefused } from './apiKey';
 
-function authHeaders(): Record<string, string> {
-  const key = getApiKey();
+function authHeaders(key: string): Record<string, string> {
   return key ? { Authorization: `Bearer ${key}` } : {};
 }
 
 async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const key = getApiKey();
   const extra = (options.headers as Record<string, string> | undefined) ?? {};
   const res = await fetch(path, {
     ...options,
     headers: {
       'Content-Type': 'application/json',
-      ...authHeaders(),
+      ...authHeaders(key),
       ...extra,
     },
   });
   if (!res.ok) {
+    if (res.status === 401) keyRefused(key);
     const text = await res.text();
     throw new Error(`API error ${res.status}: ${text}`);
   }
@@ -25,6 +26,17 @@ async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> 
     return undefined as T;
   }
   return res.json() as Promise<T>;
+}
+
+/** Ask the server whether it accepts `key`, before the key is saved. */
+export async function checkApiKey(key: string): Promise<'ok' | 'refused' | 'no-answer'> {
+  try {
+    const res = await fetch('/api/sessions', { headers: authHeaders(key) });
+    if (res.ok) return 'ok';
+    return res.status === 401 ? 'refused' : 'no-answer';
+  } catch {
+    return 'no-answer';
+  }
 }
 
 function assistantMetaString(

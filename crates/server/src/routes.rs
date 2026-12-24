@@ -145,7 +145,7 @@ pub(crate) fn governor_error_response(error: GovernorError) -> Response<Body> {
 /// Middleware applied on the merged router (outermost → innermost):
 /// - [`TraceLayer`], request logging, [`CorsLayer`]
 ///
-/// `/api/health` and `/api/client-config` have no API key check and no rate limit. All other routes (including unknown
+/// `/api/health` has no API key check and no rate limit. All other routes (including unknown
 /// `/api/*` → 404) require `Authorization: Bearer` when an API key is configured, and are
 /// rate-limited per IP. SSE routes are rate-limited but hold long connections (each request
 /// still counts once at connect time).
@@ -171,9 +171,7 @@ pub fn create_router(state: AppState) -> Router {
         .expect("governor config")
     });
 
-    let health_router = Router::new()
-        .route("/api/health", get(health))
-        .route("/api/client-config", get(client_config));
+    let health_router = Router::new().route("/api/health", get(health));
 
     let main_router = Router::new()
         // Session management
@@ -360,13 +358,6 @@ async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
         memory: memory.to_string(),
         compaction: compaction.to_string(),
     })
-}
-
-/// Same-origin bootstrap for the SPA: exposes the configured API key so the browser can send
-/// `Authorization: Bearer` without baking `VITE_API_KEY` at build time (Docker/Coolify).
-/// Security is identical to embedding the key in static JS. No auth on this route.
-async fn client_config(State(state): State<AppState>) -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "api_key": state.api_key.as_str() }))
 }
 
 /// `POST /api/sessions` — create a new session.

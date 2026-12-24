@@ -1,11 +1,11 @@
-//! Who can reach the API: no foreign origins by default, and a policy on the web app's files.
+//! Who can reach the API: no key without auth, no foreign origins by default, and a policy on the web app's files.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{Method, Request, header};
+use axum::http::{Method, Request, StatusCode, header};
 use axum::response::Response;
 use tokio::sync::{RwLock, broadcast};
 use tower::ServiceExt;
@@ -70,6 +70,34 @@ async fn allowed(origins: &[&str], origin: &str, method: Method) -> Option<Strin
         .headers()
         .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
         .map(|value| value.to_str().unwrap().to_string())
+}
+
+#[tokio::test]
+async fn nothing_served_without_a_key_contains_the_key() {
+    let dir = web_app();
+    for path in ["/api/client-config", "/api/health", "/", "/main.js"] {
+        let response = get(state(&[], Some(dir.path().to_path_buf())), path).await;
+        for value in response.headers().values() {
+            assert!(!value.to_str().unwrap().contains(KEY), "{path}");
+        }
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&body).contains(KEY), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn the_client_config_route_is_gone() {
+    let dir = web_app();
+    let response = get(
+        state(&[], Some(dir.path().to_path_buf())),
+        "/api/client-config",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let response = get(state(&[], None), "/api/client-config").await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
