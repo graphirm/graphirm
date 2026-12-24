@@ -4,9 +4,10 @@
 # - GRAPHIRM_API_KEY (required for `graphirm serve`): shared secret; all `/api/*`
 #   routes except `/api/health` require `Authorization: Bearer <key>` or `?token=<key>`
 #   (needed for browser EventSource / SSE).
-# - GRAPHIRM_ALLOWED_ORIGINS: comma-separated CORS allowlist; when unset, any origin
-#   is allowed (local dev only).
-# - React web-app: set `VITE_API_KEY` in `web-app/.env.local` to match (embedded at build).
+#   The server does not start if it is missing or empty.
+# - GRAPHIRM_ALLOWED_ORIGINS: comma-separated list of other websites that may call the API from a
+#   browser, like https://app.example.com; when unset, only the server's own pages can.
+# - React web-app: asks for the key once per browser; nothing to set here or at build time.
 # - VS Code extension: Settings → Graphirm → `graphirm.apiKey`.
 # - Eval harness: sets a fixed key on the child process; no manual env needed.
 # - [agent] disable_bash = true — refuse the bash tool and hide it from the LLM tool list

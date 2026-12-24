@@ -64,15 +64,15 @@ Features: interactive graph whiteboard (pan/zoom/drag), node expansion with mark
 
 `graphirm serve` expects a shared API key on every `/api/*` route except `/api/health`:
 
-- Set **`GRAPHIRM_API_KEY`** in the environment before starting the server.
+- Set **`GRAPHIRM_API_KEY`** in the environment before starting the server. It does not start without a key, or with an empty one.
 - REST clients send **`Authorization: Bearer <key>`**. Browser **`EventSource`** cannot set headers; use **`?token=<key>`** on the SSE URL (supported for streams).
-- **`GRAPHIRM_ALLOWED_ORIGINS`** — optional comma-separated CORS allowlist for browser apps. If unset, any origin is allowed (local development only).
+- **`GRAPHIRM_ALLOWED_ORIGINS`** — optional comma-separated list of other websites that may use the API from a browser, for example `https://app.example.com,http://localhost:5173`. If unset, only the server's own pages can. Paths and `*` are refused when the server starts.
 
 **Disabling shell on shared hosts:** in `config/default.toml`, under **`[agent]`**, set **`disable_bash = true`**. The agent will not receive the `bash` tool in its API schema, and any direct `bash` call fails with a clear error; a short system-prompt notice explains the restriction. Subagents spawned via `delegate` inherit the same lock when the parent session has it enabled.
 
 **Per-session LLM token cap:** set **`max_session_tokens`** (e.g. `500000`) under **`[agent]`** to limit cumulative completion usage (each turn adds `input_tokens + output_tokens` from the provider). When the cap is exceeded, the in-flight assistant message is still saved, streaming ends with **`message_end`**, and the session status becomes **`token_cap_exceeded`**. `GET /api/sessions/:id` includes **`tokens_used`** and **`max_session_tokens`**. Omit the field or set it only in deploy config for unlimited usage (default).
 
-**Web app:** put the same secret in `web-app/.env.local` as **`VITE_API_KEY=...`**, then `npm run build` (the value is embedded at build time).
+**Web app:** it asks for the key once in each browser and keeps it there until you choose **Sign out**. The server never sends the key to a page, and the key is not part of the build. Images from other websites do not load in replies.
 
 **VS Code / Cursor extension:** **Graphirm → `graphirm.apiKey`** in settings.
 

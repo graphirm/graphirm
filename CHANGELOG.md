@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Security
+
+- **Anyone who could reach `graphirm serve` could run commands on it.** Every build before `a3fd56d` is affected:
+  - Builds before `26f53cc` (2026-04-05) had no key check at all.
+  - From `6ae45b8` (the same day) the server gave its key away: `GET /api/client-config` returned it without asking for
+    one, and by default any website open in a browser on the same machine could read the answer.
+
+  Anyone with the key could start a session, and approve its tool calls or turn on auto-approve, which has been on by
+  default since `3d47f60` (2026-09-28). **If you run `graphirm serve`: upgrade first, then replace `GRAPHIRM_API_KEY` and
+  every other key that server could read**, such as model provider keys. Do this even if the server only listened on
+  `127.0.0.1`. Fixed by these changes:
+  - `/api/client-config` is gone. The web app asks for the key once in each browser and keeps it until you sign out.
+  - `VITE_API_KEY` is no longer used, in the build or in the `Dockerfile`. A web app built with it has the key in its
+    public files: rebuild it, and replace the key.
+  - Other websites cannot read the server's answers unless `GRAPHIRM_ALLOWED_ORIGINS` lists them. An entry that is not
+    an origin, and `*`, stop the server at start.
+  - The server refuses to start with an empty `GRAPHIRM_API_KEY`, which used to turn the key check off.
+  - Replies and tool results are cleaned before the web app and the VS Code panel show them, so a script hidden in one
+    cannot run. The web app also sends a Content-Security-Policy. Images from other websites no longer load in replies.
+
 ### Changed
 
 - **Default LLM provider switched to DeepSeek** — all hardcoded `anthropic/claude-sonnet-4-20250514` defaults replaced with `deepseek/deepseek-chat`. Affected: `config/default.toml`, `AgentConfig::default()`, CLI `--model` flag default, and server `GRAPHIRM_MODEL` fallback. Set `DEEPSEEK_API_KEY` in your environment (or `.env`) to use the defaults out of the box. Anthropic remains a fully supported provider; pass `--model anthropic/<model>` or set `GRAPHIRM_MODEL=anthropic/<model>` to use it.
