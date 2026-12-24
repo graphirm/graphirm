@@ -264,9 +264,9 @@ pub struct AgentConfig {
     #[serde(default)]
     pub pi: Option<PiConfig>,
     /// Sessions created via the HTTP API without an explicit `auto_approve` start with
-    /// auto-approve ON (destructive tools run without a confirm card). Set to false to
-    /// require per-call approval by default. The TUI has no HITL gate today.
-    #[serde(default = "default_true")]
+    /// auto-approve OFF: each destructive tool call waits for a human. Set to true to run
+    /// them without asking. The TUI has no HITL gate today.
+    #[serde(default)]
     pub default_auto_approve: bool,
     /// When true, context scoring uses only the recency weight.
     #[serde(default)]
@@ -501,10 +501,6 @@ fn default_pi_max_result_chars() -> usize {
     16_000
 }
 
-fn default_true() -> bool {
-    true
-}
-
 /// A single model candidate with pricing metadata.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ModelCandidateConfig {
@@ -653,7 +649,7 @@ impl Default for AgentConfig {
             reply_pieces: None,
             tool_gate_enabled: default_tool_gate_enabled(),
             pi: None,
-            default_auto_approve: true,
+            default_auto_approve: false,
             recency_only: false,
             fresh_graph_per_session: false,
             fresh_graph_dir: None,
@@ -756,7 +752,7 @@ struct AgentConfigSection {
     tool_gate_enabled: bool,
     #[serde(default)]
     pi: Option<PiConfig>,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     default_auto_approve: bool,
     #[serde(default)]
     recency_only: bool,
@@ -1788,10 +1784,10 @@ max_result_chars = 500
     }
 
     #[test]
-    fn pi_absent_is_none_and_default_auto_approve_is_true() {
+    fn pi_absent_is_none_and_default_auto_approve_is_false() {
         let cfg = AgentConfig::default();
         assert!(cfg.pi.is_none());
-        assert!(cfg.default_auto_approve);
+        assert!(!cfg.default_auto_approve);
 
         let toml = r#"
 [agent]
@@ -1802,21 +1798,21 @@ max_turns = 1
 "#;
         let cfg = AgentConfig::from_toml(toml).expect("parse");
         assert!(cfg.pi.is_none());
-        assert!(cfg.default_auto_approve);
+        assert!(!cfg.default_auto_approve);
     }
 
     #[test]
-    fn default_auto_approve_false_parses() {
+    fn default_auto_approve_true_parses() {
         let toml = r#"
 [agent]
 name = "a"
 model = "m"
 system_prompt = "s"
 max_turns = 1
-default_auto_approve = false
+default_auto_approve = true
 "#;
         let cfg = AgentConfig::from_toml(toml).expect("parse");
-        assert!(!cfg.default_auto_approve);
+        assert!(cfg.default_auto_approve);
     }
 
     #[test]
@@ -1858,13 +1854,13 @@ mod default_toml_tests {
     }
 
     /// `[agent.pi]` ships off: the hosted image has no `pi` binary. Sessions
-    /// created over HTTP still default to auto-approve (decision 17).
+    /// created over HTTP ask before a destructive tool runs.
     #[test]
-    fn default_toml_leaves_pi_off() {
+    fn default_toml_leaves_pi_and_auto_approve_off() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/default.toml");
         let config = AgentConfig::from_file(std::path::Path::new(path)).expect("default.toml");
         assert!(!config.pi.expect("pi block present").enabled);
-        assert!(config.default_auto_approve);
+        assert!(!config.default_auto_approve);
     }
 
     /// Reply pieces are the shipped reply format (ADR-0001 in the work repo);

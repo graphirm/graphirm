@@ -510,8 +510,8 @@ async fn create_session(
 
     // The HITL gate is always attached; auto-approve decides whether it pauses.
     // The request's `auto_approve` wins; when omitted, `[agent] default_auto_approve`
-    // (true by default) decides, so destructive tools (bash, write, edit,
-    // delegate_pi) don't block on a confirm card unless a client asks for it.
+    // (false by default) decides, so destructive tools (bash, write, edit,
+    // delegate_pi) wait for a human unless the client or the config says otherwise.
     // Headless (auto-approve) sessions keep the gate attached so that
     // `POST /api/sessions/{id}/auto-approve {enabled:false}` re-gates the loop,
     // and, with a judge configured, every destructive call is still scored and

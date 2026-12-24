@@ -194,9 +194,10 @@ read_loop_threshold = 3                # inject advisory after N reads of same f
 enforce_work_loop = true               # inject Plan→Build→Verify→Fix framework into system prompt
 
 # Sessions created via the HTTP API without an explicit `auto_approve` start with
-# auto-approve ON (destructive tools run without a confirm card). Set to false to
-# require per-call approval by default. The TUI has no HITL gate today.
-default_auto_approve = true
+# auto-approve OFF: each destructive tool call waits for a human. Set to true to run them
+# without asking. A script that prompts sessions must approve calls itself, or create its
+# sessions with "auto_approve": true. The TUI has no HITL gate today.
+default_auto_approve = false
 
 # Two-tier model routing — used when [agent.adaptive_routing] strategy = "rules".
 # Both tiers use Gemini 3.8 Flash. The router still records model_tier.

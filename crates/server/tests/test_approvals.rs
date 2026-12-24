@@ -50,7 +50,7 @@ struct Server {
 }
 
 impl Server {
-    /// A server without auto-approve, and one session that was asked to run `bash`.
+    /// A server with default settings, and one session that was asked to run `bash`.
     async fn with_a_bash_call() -> Self {
         let bash = Arc::new(FakeBash::default());
         let mut tools = ToolRegistry::new();
@@ -67,7 +67,6 @@ impl Server {
             sessions: Arc::new(RwLock::new(HashMap::new())),
             default_config: AgentConfig {
                 pre_completion_verify: false,
-                default_auto_approve: false,
                 ..AgentConfig::default()
             },
             memory_retriever: None,
@@ -154,7 +153,7 @@ impl Server {
 }
 
 #[tokio::test]
-async fn without_auto_approve_bash_waits_until_it_is_approved() {
+async fn with_default_settings_bash_waits_until_it_is_approved() {
     let server = Server::with_a_bash_call().await;
     let request = server.wait_for_the_request().await;
     assert_eq!(
