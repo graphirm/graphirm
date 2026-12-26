@@ -81,21 +81,21 @@ DEEPSEEK_API_KEY=sk-... cargo test -p graphirm-llm --test integration
 # Run TUI
 DEEPSEEK_API_KEY=sk-... ./target/release/graphirm chat
 
-# Run HTTP server (port 3000 by default)
-# Web UI served at http://localhost:3000 — prefers web-app/dist/ over web/
+# Run HTTP server (port 5555 by default)
+# Web UI served at http://localhost:5555 — prefers web-app/dist/ over web/
 DEEPSEEK_API_KEY=sk-... ./target/release/graphirm serve
 
 # Build the React web UI (run once before serving, or after changes)
 cd web-app && npm install && npm run build && cd ..
 
-# Develop the web UI with hot reload (requires server running on :3000)
+# Develop the web UI with hot reload (requires the server on :3000: serve --port 3000)
 cd web-app && npm run dev   # served at http://localhost:5173
 
 # Run eval harness (server must be running)
 cargo run -p graphirm-eval -- --suite coding
 ```
 
-**HTTP server security (`serve`):** set **`GRAPHIRM_API_KEY`** — required, and an empty key is refused at start; clients use **`Authorization: Bearer <key>`** on REST calls and **`?token=<key>`** on SSE URLs. **`GRAPHIRM_ALLOWED_ORIGINS`** (comma-separated, `http(s)://host[:port]`) lists other websites that may call the API from a browser; when unset, only the server's own pages can; `*` and paths are refused at start. React web-app: asks for the key once per browser (sign-in box, **Sign out** forgets it); never put the key in the build or in a response. VS Code extension: **`graphirm.apiKey`**. For **shared or public** instances, set **`disable_bash = true`** in **`[agent]`** in `config/default.toml` (or your deploy config) so the shell tool is refused and omitted from the model’s tool list; optional **`max_session_tokens`** caps cumulative LLM usage (input+output per completion) per session — when exceeded, the last assistant message is still saved and the session ends with status **`token_cap_exceeded`**. Restored sessions use the server’s current config on restart. See `config/default.toml` header comments and `docs/plans/2026-04-01-public-readiness-p1-design.md`.
+**HTTP server security (`serve`):** set **`GRAPHIRM_API_KEY`** — required, and an empty key is refused at start; clients use **`Authorization: Bearer <key>`** on REST calls and **`?token=<key>`** on SSE URLs. **`GRAPHIRM_ALLOWED_ORIGINS`** (comma-separated, `http(s)://host[:port]`) lists other websites that may call the API from a browser; when unset, only the server's own pages can; `*` and paths are refused at start. React web-app: asks for the key once per browser (sign-in box, **Sign out** forgets it); never put the key in the build or in a response. VS Code extension: **`graphirm.apiKey`**. For **shared or public** instances, set **`disable_bash = true`** in **`[agent]`** in `config/default.toml` (or your deploy config) so the shell tool is refused and omitted from the model’s tool list; optional **`max_session_tokens`** caps cumulative LLM usage (input+output per completion) per session — when exceeded, the last assistant message is still saved and the session ends with status **`token_cap_exceeded`**. Restored sessions use the server’s current config on restart. See `config/default.toml` header comments.
 
 Graph database stored at `~/.graphirm/graph.db` by default. Override with `--db /path/to/graph.db`.
 
@@ -140,8 +140,7 @@ planning/tasks, trace analysis, `fetch_url`. Full per-phase table with dates:
 the completion log (bottom). Open work: the backlog.
 
 Where judgement is made in the agent loop, and which of those seats a typed
-decision model (Jev) fits — scored 2026-09-27/28:
-`~/codeporate-connect/docs/evaluations/2026-09-27-jev-where-in-graphirm.md`.
+decision model (Jev) fits, was scored on 2026-09-27/28; the study is private.
 Do not change context selection, compaction, memory ranking, or knowledge
 extraction on intuition — they are measured by `graphirm-eval`.
 

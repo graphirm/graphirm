@@ -498,7 +498,7 @@ pub struct PieceSearchResult {
     pub created_at: DateTime<Utc>,
 }
 
-/// Most nodes one `GET /api/knowledge/list` call can return. Codeporate asks for 50 000.
+/// Most nodes one `GET /api/knowledge/list` call can return. Whole-project exports ask for 50 000.
 pub const MAX_LIST_LIMIT: usize = 50_000;
 
 /// Query parameters for `GET /api/knowledge/list`.
