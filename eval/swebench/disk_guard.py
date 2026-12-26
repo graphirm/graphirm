@@ -10,8 +10,8 @@ import json
 import subprocess
 from pathlib import Path
 
-LOCK = Path("/home/krs/graphirm-repo/eval/swebench/instances.lock.json")
-RUNS = Path("/home/krs/graphirm-runs/t1")
+LOCK = Path.home() / "graphirm-repo/eval/swebench/instances.lock.json"
+RUNS = Path.home() / "graphirm-runs/t1"
 STAMP = RUNS / "disk-reclaim.json"
 EXCLUDE = {
     "sigma67__ytmusicapi-909_interface",

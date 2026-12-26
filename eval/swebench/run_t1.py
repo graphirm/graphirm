@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fresh T1 rerun on the 210 valid headline tasks.
 
-Arms are interleaved per task. Outputs stay under /home/krs/graphirm-runs/t1.
+Arms are interleaved per task. Outputs stay under ~/graphirm-runs/t1.
 Each arm records git -C /testbed rev-parse HEAD. Grading uses the same
 image tag. A commit mismatch is flagged and the run continues.
 
@@ -51,17 +51,14 @@ from run_arm import load_dotenv, render_task, strip_test_hunks
 from failure_class import CONFIG, INFRASTRUCTURE, REQUEST, classify_arm
 
 REPO = Path(__file__).resolve().parents[2]
-ARROW_DIR = Path(
-    "/home/krs/.cache/huggingface/datasets/nebius___swe-rebench-leaderboard"
-    "/default/0.0.0/34d5a58864acf91613740a09ec5d205228dcfa39"
-)
+ARROW_DIR = Path.home() / ".cache/huggingface/datasets/nebius___swe-rebench-leaderboard" / "default/0.0.0/34d5a58864acf91613740a09ec5d205228dcfa39"
 LOCK = REPO / "eval/swebench/instances.lock.json"
 RUNNER = REPO / "eval/swebench/adapters/graphirm_runner.sh"
 BINARY = REPO / "target/x86_64-unknown-linux-musl/release/graphirm"
 MINI_CONFIG = REPO / "eval/swebench/adapters/mini_config.yaml"
-SWEBENCH_YAML = (
-    "/home/krs/anaconda3/envs/py312/lib/python3.12/site-packages"
-    "/minisweagent/config/benchmarks/swebench.yaml"
+SWEBENCH_YAML = str(
+    Path.home() / "anaconda3/envs/py312/lib/python3.12/site-packages"
+    / "minisweagent/config/benchmarks/swebench.yaml"
 )
 EXCLUDE = {
     "sigma67__ytmusicapi-909_interface",
@@ -495,7 +492,10 @@ def maybe_graph_report(root: Path, task_ids: list[str]) -> None:
 
 
 def upload_graphs(root: Path, task_ids: list[str]) -> None:
-    repo_id = os.environ.get("GRAPHIRM_GRAPH_DATASET", "consoulhub/graphirm-eval-graphs")
+    repo_id = os.environ.get("GRAPHIRM_GRAPH_DATASET")
+    if not repo_id:
+        print("GRAPH_UPLOAD GRAPHIRM_GRAPH_DATASET is not set; nothing uploaded", flush=True)
+        return
     try:
         from huggingface_hub import HfApi
     except ImportError:

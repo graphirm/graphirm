@@ -12,7 +12,7 @@ few Verified images are on disk at once.
 Grading: site-packages swebench 4.1.0 on the swebench/ Verified images
 (grade_verified.py). The three tasks whose gold patch fails in that
 harness run and are graded but carry scored=false. Outputs stay under
-/home/krs/graphirm-runs/t2. Stdout progress lines omit resolve flags.
+~/graphirm-runs/t2. Stdout progress lines omit resolve flags.
 """
 
 from __future__ import annotations

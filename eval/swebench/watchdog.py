@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Restart a track driver after an infrastructure exit. No phone or email.
 
-Each driver keeps /home/krs/graphirm-runs/<track>/running while it should
+Each driver keeps ~/graphirm-runs/<track>/running while it should
 be running, and removes that file when the track finishes. A request-caused
 or config stop writes stop-reason and must not be restarted.
 
@@ -17,9 +17,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-RUNS_ROOT = Path("/home/krs/graphirm-runs")
-PYTHON = "/home/krs/anaconda3/envs/py312/bin/python3"
-REPO = "/home/krs/graphirm-repo"
+RUNS_ROOT = Path.home() / "graphirm-runs"
+PYTHON = str(Path.home() / "anaconda3/envs/py312/bin/python3")
+REPO = str(Path.home() / "graphirm-repo")
 EVAL = Path(REPO) / "eval" / "swebench"
 
 
