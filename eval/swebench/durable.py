@@ -1,8 +1,8 @@
 """Durable eval outputs.
 
-Run outputs live under /home/krs/graphirm-runs/<track>/. A path under /tmp
+Run outputs live under ~/graphirm-runs/<track>/. A path under /tmp
 is refused. Ledger lines are flushed and fsynced. After each completed task
-the record is copied into /home/krs/graphirm-runs-backup and committed there.
+the record is copied into ~/graphirm-runs-backup and committed there.
 That backup is a separate git repo on the same disk. It survives a reboot
 and a /tmp wipe. It does not survive loss of the disk.
 """
@@ -18,8 +18,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-RUNS_ROOT = Path("/home/krs/graphirm-runs")
-BACKUP_ROOT = Path("/home/krs/graphirm-runs-backup")
+RUNS_ROOT = Path.home() / "graphirm-runs"
+BACKUP_ROOT = Path.home() / "graphirm-runs-backup"
 TMP_ROOT = Path("/tmp")
 
 

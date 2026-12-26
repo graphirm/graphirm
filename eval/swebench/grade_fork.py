@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Grade one SWE-rebench patch with the SWE-rebench fork.
 
-The fork checkout is /home/krs/graphirm-runs/SWE-bench-fork. This script
+The fork checkout is ~/graphirm-runs/SWE-bench-fork. This script
 puts that tree first on sys.path so it is not mixed with site-packages
 swebench 4.1.0.
 
@@ -15,7 +15,7 @@ import json
 import sys
 from pathlib import Path, PurePosixPath
 
-FORK = Path("/home/krs/graphirm-runs/SWE-bench-fork")
+FORK = Path.home() / "graphirm-runs/SWE-bench-fork"
 sys.path.insert(0, str(FORK))
 
 import docker  # noqa: E402

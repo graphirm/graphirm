@@ -9,7 +9,7 @@ An empty patch is graded by running the eval script with no model patch.
 swebench 4.1.0's run_instance tries to apply the patch, and an empty
 patch does not apply, so that path never runs the tests.
 
-Outputs go under /home/krs/graphirm-runs/t2-validity/.
+Outputs go under ~/graphirm-runs/t2-validity/.
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ from swebench.harness.test_spec.test_spec import make_test_spec
 
 from durable import append_ledger, backup_record, load_done, runs_dir
 
-CURRICULUM = Path("/home/krs/graphirm-runs/sources/SWE-Bench-CL-Curriculum.json")
+CURRICULUM = Path.home() / "graphirm-runs/sources/SWE-Bench-CL-Curriculum.json"
 TRACK = "t2-validity"
 WORKERS = int(os.environ.get("T2_WORKERS", "2"))
 DISK_LIMIT = float(os.environ.get("T2_DISK_LIMIT", "82"))

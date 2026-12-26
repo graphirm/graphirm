@@ -8,7 +8,7 @@ paired by task. CIs: repo-cluster bootstrap as registered (two clusters, so
 not informative, stated as such) and task-level paired bootstrap alongside.
 Retry sensitivity uses the same three rules as the T1 report.
 
-Reads /home/krs/graphirm-runs/t3, writes to /home/krs/graphirm-runs/t3/analysis.
+Reads ~/graphirm-runs/t3, writes to ~/graphirm-runs/t3/analysis.
 """
 
 from __future__ import annotations
@@ -39,9 +39,9 @@ def classify_retry(error: str) -> str:
         return "harness"
     return _classify_retry(error)
 
-RUNS = Path("/home/krs/graphirm-runs/t3")
+RUNS = Path.home() / "graphirm-runs/t3"
 OUT = RUNS / "analysis"
-SOURCES = Path("/home/krs/graphirm-runs/sources/clbench-codebase.jsonl")
+SOURCES = Path.home() / "graphirm-runs/sources/clbench-codebase.jsonl"
 ARMS = ["M", "M-notes", "G-fresh", "G-persist"]
 MINI_ARMS = {"M", "M-notes"}
 PAIRS = [("G-persist", "G-fresh"), ("M-notes", "M"), ("G-persist", "M-notes")]

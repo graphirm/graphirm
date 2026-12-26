@@ -9,7 +9,7 @@ grades, retry counts by type, the mini-swe-agent cache metric from
 `prompt_tokens_details.cached_tokens`, and the request-caused list with the
 eodag-2176 root cause. Section 3 is exploratory and labelled as such.
 
-Inputs: /home/krs/graphirm-runs/t1 (grades.json, arms.jsonl, summaries,
+Inputs: ~/graphirm-runs/t1 (grades.json, arms.jsonl, summaries,
 graphs, trajectories, before-gap.json). Outputs: <runs>/analysis/.
 Nothing here changes a run file.
 """
@@ -27,7 +27,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
-RUNS = Path("/home/krs/graphirm-runs/t1")
+RUNS = Path.home() / "graphirm-runs/t1"
 OUT = RUNS / "analysis"
 LOCK = HERE.parent / "instances.lock.json"
 ARMS = ["M", "G", "G-md", "G-b16", "G-b16-recency"]

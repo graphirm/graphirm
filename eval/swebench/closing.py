@@ -12,7 +12,7 @@ import sqlite3
 import statistics
 from pathlib import Path
 
-RUNS = Path("/home/krs/graphirm-runs/t1")
+RUNS = Path.home() / "graphirm-runs/t1"
 ARMS = ("M", "G", "G-md", "G-b16", "G-b16-recency")
 GRAPH_ARMS = ("G", "G-md", "G-b16", "G-b16-recency")
 NOMINAL = {"G": 100_000, "G-md": 100_000, "G-b16": 16_000, "G-b16-recency": 16_000}

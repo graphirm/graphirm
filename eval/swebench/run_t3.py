@@ -9,7 +9,7 @@ Memory resets at the tablib -> tenacity switch.
 
 Workspace setup and grading use CL-Bench's own generic PR runtime:
 checkout base_commit, apply test_patch, run the suite. Outputs stay under
-/home/krs/graphirm-runs/t3. Stdout progress lines omit resolve flags.
+~/graphirm-runs/t3. Stdout progress lines omit resolve flags.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from pathlib import Path
 import docker
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, "/home/krs/graphirm-runs/continual-learning-bench/src")
+sys.path.insert(0, str(Path.home() / "graphirm-runs/continual-learning-bench/src"))
 
 from tasks.codebase_adaptation.generic_runtime import (
     evaluate_generic_pr_submission,

@@ -6,7 +6,7 @@ evaluate_submission helper treats an empty patch as a failure without
 running tests, so this script calls evaluate_generic_pr_submission,
 which applies no model patch and still runs the suite.
 
-Outputs go under /home/krs/graphirm-runs/t3-validity/.
+Outputs go under ~/graphirm-runs/t3-validity/.
 """
 
 from __future__ import annotations
@@ -19,12 +19,12 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, "/home/krs/graphirm-runs/continual-learning-bench/src")
+sys.path.insert(0, str(Path.home() / "graphirm-runs/continual-learning-bench/src"))
 
 from durable import append_ledger, backup_record, load_done, runs_dir
 from tasks.codebase_adaptation.generic_runtime import evaluate_generic_pr_submission
 
-SOURCE = Path("/home/krs/graphirm-runs/sources/clbench-codebase.jsonl")
+SOURCE = Path.home() / "graphirm-runs/sources/clbench-codebase.jsonl"
 ORDER = [
     "jazzband__tablib-534",
     "jazzband__tablib-540",
