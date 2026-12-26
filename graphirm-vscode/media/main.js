@@ -1,5 +1,5 @@
 import { initSessions, handleSessionsMessage } from './sessions.js';
-import { initChat, handleChatMessage, flushPendingPrompt, renderApprovalCard, handleDecisionResult, renderPauseButton, syncPauseButtonState } from './chat.js';
+import { initChat, handleChatMessage, flushPendingPrompt, renderApprovalCard, hasApprovalCard, handleDecisionResult, renderPauseButton, syncPauseButtonState } from './chat.js';
 import { initGraph, handleGraphMessage } from './graph.js';
 
 const vscode = acquireVsCodeApi();
@@ -43,6 +43,10 @@ window.addEventListener('message', ({ data: msg }) => {
     case 'sse':
       handleSseEvent(msg.event);
       break;
+    case 'pending_approval':
+      // The event may have shown this card already.
+      if (!hasApprovalCard(msg.request.node_id)) showApproval(msg.session_id, msg.request);
+      break;
     case 'hitl_result':
       handleDecisionResult(msg);
       break;
@@ -70,11 +74,14 @@ function handleSseEvent({ event, data }) {
     }
   } else if (event === 'awaiting_approval') {
     // The server wraps each payload: { session_id, event_type, data }.
-    const { session_id, data: request } = data;
-    if (session_id !== getCurrentSessionId()) return;
-    renderApprovalCard({ ...request, session_id });
-    if (request.is_pause) syncPauseButtonState(true);
+    showApproval(data.session_id, data.data);
   }
+}
+
+function showApproval(session_id, request) {
+  if (session_id !== getCurrentSessionId()) return;
+  renderApprovalCard({ ...request, session_id });
+  if (request.is_pause) syncPauseButtonState(true);
 }
 
 let _currentSessionId = null;

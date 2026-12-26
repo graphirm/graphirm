@@ -16,6 +16,13 @@ export interface Session {
   created_at: string;
   tokens_used?: number;
   max_session_tokens?: number | null;
+  /** The tool call or pause that waits for a human now. Older servers do not report it. */
+  pending_approval?: {
+    node_id: string;
+    tool_name: string;
+    arguments: unknown;
+    is_pause: boolean;
+  };
 }
 
 export interface Message {

@@ -19,6 +19,7 @@ const bundle = async (entry, options) =>
 let hostCode, pageCode, server, baseUrl;
 let received = []; // what the server got
 let answer; // what it says next: [status, body]
+let waiting; // the approval that the server reports with the session
 let stream; // the open event stream
 let closePanel; // ends that stream, or the test never exits
 
@@ -41,6 +42,9 @@ before(async () => {
       }
       const isGraph = req.url.startsWith('/api/graph/');
       res.setHeader('Content-Type', 'application/json');
+      if (req.url === '/api/sessions/s1') {
+        return res.end(JSON.stringify({ id: 's1', agent: 'a', status: 'running', pending_approval: waiting }));
+      }
       return res.end(isGraph ? '{"nodes":[],"edges":[]}' : '[]');
     });
   });
@@ -65,6 +69,7 @@ afterEach(() => closePanel());
 beforeEach(() => {
   received = [];
   answer = [204, ''];
+  waiting = undefined;
 });
 
 /** The page may call a server only if its own policy says so. jsdom does not enforce that, so this does. */
@@ -129,6 +134,11 @@ async function openPanel() {
   const document = window.document;
   return {
     html,
+    reopen: async () => {
+      await toHost({ type: 'select_session', id: 's1' });
+      await settle();
+    },
+    cards: () => document.querySelectorAll('.hitl-approval-card').length,
     ask: (over = {}) =>
       serverEvent('awaiting_approval', {
         node_id: 'n1',
@@ -244,6 +254,41 @@ test('a waiting card stays when the messages are refreshed, and goes when the ag
   await page.ask({ node_id: 'n2' });
   await serverEvent('agent_end', {});
   assert.equal(page.card(), null);
+});
+
+const REQUEST = { node_id: 'n1', tool_name: 'bash', arguments: { command: 'ls' }, is_pause: false };
+
+test('opening a session shows the approval it waits for, once, and it can be answered', async () => {
+  const page = await openPanel();
+  waiting = REQUEST;
+  await page.reopen();
+  assert.equal(page.cards(), 1);
+  assert.match(page.card().textContent, /bash[^]*"command": "ls"/);
+  await page.click('.hitl-approve');
+  assert.deepEqual(received.map((r) => [r.url, r.body]), [[ACTION, { action: 'approve' }]]);
+  assert.match(page.card().textContent, /Approved/);
+});
+
+test('opening a paused session shows its card and the Resume button', async () => {
+  const page = await openPanel();
+  waiting = { node_id: 's1', tool_name: 'pause', arguments: {}, is_pause: true };
+  await page.reopen();
+  assert.equal(page.cards(), 1);
+  assert.match(page.pauseButton().textContent, /Resume/);
+});
+
+test('an approval announced while the connection was lost shows after reconnecting', async () => {
+  const page = await openPanel();
+  waiting = REQUEST;
+  stream.destroy();
+  await new Promise((done) => setTimeout(done, 1300)); // the first retry comes after 1 s
+  assert.equal(page.cards(), 1);
+});
+
+test('a session with nothing waiting shows no card', async () => {
+  const page = await openPanel();
+  await page.reopen();
+  assert.equal(page.cards(), 0);
 });
 
 test('the page holds neither the key nor a way to call the server', async () => {
