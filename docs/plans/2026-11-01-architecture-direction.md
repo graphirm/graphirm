@@ -171,4 +171,4 @@ In every other case, including a tie, the native loop keeps JSON, because it is 
 - A rebuilt binary with the same settings swung one result 43 vs 21 of 55, so compare arms by the stored context hash.
 - Item 3 is the largest change and may fail. Items 1, 2, 5 and 6 are worth doing either way.
 
-**Refs:** architecture review session (2026-10-28); `docs/journal.md` on `plan/context-organization`; `/home/krs/graphirm-runs/budget`; `docs/plans/2026-10-28-context-budget-honesty.md`.
+**Refs:** architecture review session (2026-10-28); `docs/journal.md` on `plan/context-organization`; `~/graphirm-runs/budget`; `docs/plans/2026-10-28-context-budget-honesty.md`.

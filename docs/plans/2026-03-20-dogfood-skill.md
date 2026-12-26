@@ -73,7 +73,7 @@ Written to `~/.cursor/skills/dogfood-graphirm/SKILL.md`.
 
 ### Key design decisions
 
-- **Session context via `system_prompt`:** Sessions start in an empty `/data/workspaces/<name>/` dir. The session must be created with a `system_prompt` that tells graphirm the repo is at `/home/krs/graphirm-repo/` so it can use its read/grep/find tools to navigate there.
+- **Session context via `system_prompt`:** Sessions start in an empty `/data/workspaces/<name>/` dir. The session must be created with a `system_prompt` that tells graphirm the repo is at `~/graphirm-repo/` so it can use its read/grep/find tools to navigate there.
 - **Polling strategy:** `GET /messages`, last message role is `assistant` — no explicit `status` field exists; agent completion is inferred from message presence.
 - **Evaluation is a prompt:** After review, Cursor sends a structured `Evaluation:` prompt to the same session. Graphirm stores it as an Interaction node; GLiNER2 extracts entities.
 

@@ -74,7 +74,7 @@
     "plan",
     "answer"
   ],
-  "model_dir": "/home/krs/.cache/huggingface/hub/models--lmo3--gliner2-large-v1-onnx/snapshots/6adb78ae8098685d239dda324cc124d948962c21",
+  "model_dir": "~/.cache/huggingface/hub/models--lmo3--gliner2-large-v1-onnx/snapshots/6adb78ae8098685d239dda324cc124d948962c21",
   "notes": [
     "Offsets in each run's segments are byte indices into the UTF-8 input.",
     "baseline uses no label_descriptions; with_descriptions is null when no --description/--descriptions-file.",
