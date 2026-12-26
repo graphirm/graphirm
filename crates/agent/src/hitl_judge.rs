@@ -427,7 +427,7 @@ mod tests {
         let destructive = [
             (
                 "bash",
-                json!({"command": "rm -rf ~/Projects/codeporate/.state"}),
+                json!({"command": "rm -rf ~/Projects/example/.state"}),
             ),
             (
                 "bash",

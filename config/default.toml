@@ -12,7 +12,6 @@
 # - Eval harness: sets a fixed key on the child process; no manual env needed.
 # - [agent] disable_bash = true — refuse the bash tool and hide it from the LLM tool list
 #   (recommended for public / multi-tenant servers). See README → HTTP server security.
-# See: docs/plans/2026-04-01-public-readiness-p1-design.md
 # -----------------------------------------------------------------------------
 
 [model]

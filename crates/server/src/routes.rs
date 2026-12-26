@@ -1915,8 +1915,7 @@ async fn search_pieces(
 /// `GET /api/knowledge/list?limit=...` — every Knowledge node, newest first, session-independent.
 ///
 /// Only Knowledge nodes (not interactions, tasks or other types). `limit` defaults to 1000 and is
-/// capped at [`crate::types::MAX_LIST_LIMIT`]. Same path and shape as the `codeporate-patches`
-/// fork's route, which Codeporate calls, but limited to notes.
+/// capped at [`crate::types::MAX_LIST_LIMIT`]. Only notes are returned.
 async fn list_knowledge(
     State(state): State<AppState>,
     Query(query): Query<ListKnowledgeQuery>,

@@ -541,7 +541,7 @@ mod tests {
         assert!(eval_host_allowed("localhost"));
         assert!(eval_host_allowed("::1"));
         assert!(!eval_host_allowed("app.graphirm.ai"));
-        assert!(!eval_host_allowed("91.98.94.217"));
+        assert!(!eval_host_allowed("203.0.113.7"));
     }
 
     #[test]

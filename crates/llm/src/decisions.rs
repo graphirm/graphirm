@@ -20,8 +20,6 @@
 //! local System One server such as Laya (`/v1/systemone`, typically no key).
 //! [`DecisionsConfig`] carries endpoint, optional key, and model string;
 //! OpenRouter + [`JEV_MODEL`] are the defaults.
-//!
-//! Companion study: `~/codeporate-connect/docs/evaluations/2026-09-27-jev-where-in-graphirm.md`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
