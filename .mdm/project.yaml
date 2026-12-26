@@ -8,7 +8,7 @@ spokes:
 budget:
   monthly_eur: 30
 server:
-  size: cx43
+  size: cpx42
   toolchain: rust-1.100.1
   test_timeout: 1800
 secrets:
