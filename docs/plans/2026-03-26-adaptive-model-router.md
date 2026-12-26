@@ -274,7 +274,7 @@ Expected: 3 tests pass.
 **Step 4: Commit**
 
 ```bash
-cd /home/krs/graphirm-repo
+cd ~/graphirm-repo
 git add crates/agent/src/strategy/mod.rs
 git commit -m "feat(router): RoutingStrategy trait, ObjectiveWeights, TurnOutcome, SessionScore"
 ```

@@ -164,7 +164,7 @@ resolve rate (must not drop). Per `AGENTS.md`, knowledge extraction is not chang
 
 ## 10. pi-play test (2026-10-31)
 
-The prototype lives in `/home/krs/pi-play/experiment/taxonomy/` and has its own `README.md`. It is
+The prototype lives in `~/pi-play/experiment/taxonomy/` and has its own `README.md`. It is
 tried as a Pi extension that calls the core directly. The MCP wrapper comes later, as interface code
 over the same core. That way the first test checks the behaviour, not MCP plumbing.
 
@@ -192,7 +192,7 @@ change inside Graphirm.
 
 Two runs on `~deepseek/deepseek-v4-flash-latest`. Each run fed the 46 items to Pi one fresh process
 at a time, with a consolidation turn after every 10 items and one at the end. Each run cost about
-$0.056 for 51 calls. Details: `/home/krs/pi-play/experiment/taxonomy/README.md` → Step 3.
+$0.056 for 51 calls. Details: `~/pi-play/experiment/taxonomy/README.md` → Step 3.
 
 | | Noise P / R | Same-entity pairs P / R | Category pairs P / R |
 |---|---|---|---|
@@ -229,7 +229,7 @@ The four changes from §10.1 were built:
 - An exact-name step runs before the model.
 - One seed turn builds the categories from all item texts.
 
-Two runs, c and d, together cost $0.078. The exact-name step settled 15 of the 46 items in each run without a model call. Details: `/home/krs/pi-play/experiment/taxonomy/README.md` → Step 4.
+Two runs, c and d, together cost $0.078. The exact-name step settled 15 of the 46 items in each run without a model call. Details: `~/pi-play/experiment/taxonomy/README.md` → Step 4.
 
 All rows are scored against labels v2:
 

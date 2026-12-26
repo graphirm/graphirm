@@ -284,7 +284,7 @@ export function buildReviewItems(input: {
 - Test: offline transport, same style as `hitl_judge::test_support`
 
 **Behaviour:**
-- After the assistant Interaction is stored, if the decisions client is configured, call Jev with the five questions `move`, `claims_completion`, `cites_evidence`, `presents_decision`, `presents_as_options`. Copy the wording from `/home/krs/jev-hooks/jev_hooks/questions.py` (tagset v4). Do not paraphrase.
+- After the assistant Interaction is stored, if the decisions client is configured, call Jev with the five questions `move`, `claims_completion`, `cites_evidence`, `presents_decision`, `presents_as_options`. Copy the wording from `~/jev-hooks/jev_hooks/questions.py` (tagset v4). Do not paraphrase.
 - `previous_message` is the text of up to the last three turns.
 - Store `metadata.reply_judge = { version, scores: { name: number }, latency_ms }` on that Interaction via the existing node update path. Include the node in the turn `graph_update` (the normal post-turn update is enough if it re-reads the node).
 - On transport error or timeout: `tracing::warn`, leave metadata unset, return `Ok` from the seat. The turn must not fail.

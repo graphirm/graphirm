@@ -180,7 +180,7 @@ verifiers.
 
 ## 7. Replay result (2026-11-01, before any eval run)
 
-`/home/krs/pi-play/experiment/extraction-replay/` replays the 7 March source conversations, each
+`~/pi-play/experiment/extraction-replay/` replays the 7 March source conversations, each
 parent message plus its response, through both backends. LLM cost was $0.017.
 
 | | Entities | Repeated names | Empty descriptions | Only in the parent message |

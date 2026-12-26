@@ -25,7 +25,7 @@ changes. Jev routing behaviour does not change. `delegate_pi` does not change.
 ## What this is not
 
 A new app, a native shell, a new auth path, a Hermes UI, or a rewrite of
-`client.ts` / `sse.ts` / `useSession` / `GraphCanvas`. v0 (`/home/krs/jev-hooks/v0/`)
+`client.ts` / `sse.ts` / `useSession` / `GraphCanvas`. v0 (`~/jev-hooks/v0/`)
 is a visual reference (430px column, bottom tabs, dark surface, amber accent, mono
 kickers, typed blocks). Its copy and components are not ported.
 
@@ -198,7 +198,7 @@ in metadata. Thresholds live in the readers. Version constant on the payload.
 ### B8a — reply judging
 
 After each assistant `message_end`, ask the five assistant questions from
-`/home/krs/jev-hooks/jev_hooks/questions.py` (tagset v4), wording unchanged:
+`~/jev-hooks/jev_hooks/questions.py` (tagset v4), wording unchanged:
 `move`, `claims_completion`, `cites_evidence`, `presents_decision`,
 `presents_as_options`. `previous_message` is the last three turns, same shape as
 jev-hooks `build_body`. Store the raw answers on the assistant Interaction as

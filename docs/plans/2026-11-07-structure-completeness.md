@@ -30,7 +30,7 @@ A corpus passes 0.4 when every check meets its threshold.
 
 ## Corpus
 
-The latest run of each track that has session databases under `/home/krs/graphirm-runs/`: T4 (`G`),
+The latest run of each track that has session databases under `~/graphirm-runs/`: T4 (`G`),
 budget (four arms), replycheck, decide (scale pilot). These come from eval-branch binaries, not `main`,
 so the result describes those binaries. A run on a `main` binary follows once the step 0 builds land.
 
@@ -88,4 +88,4 @@ compares against the original `path`, which cannot occur in headless runs.
 Fixes are backlog items (see "Prove the structure"). The check is rerun after them, on a `main` binary.
 
 Reports: `/tmp/claude-1000/-home-krs-graphirm-repo/1348251e-d93d-4da5-acec-04edf0cf337c/scratchpad/completeness/*.json`
-(regenerate with the script; the run databases stay under `/home/krs/graphirm-runs/`).
+(regenerate with the script; the run databases stay under `~/graphirm-runs/`).
