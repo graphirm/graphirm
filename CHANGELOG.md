@@ -13,8 +13,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   - From `6ae45b8` (the same day) the server gave its key away: `GET /api/client-config` returned it without asking for
     one, and by default any website open in a browser on the same machine could read the answer.
 
-  Anyone with the key could start a session, and approve its tool calls or turn on auto-approve, which has been on by
-  default since `3d47f60` (2026-09-28). **If you run `graphirm serve`: upgrade first, then replace `GRAPHIRM_API_KEY` and
+  Anyone with the key could start a session, and approve its tool calls or turn on auto-approve, which was on by
+  default from `3d47f60` (2026-09-28) until the change below. **If you run `graphirm serve`: upgrade first, then replace `GRAPHIRM_API_KEY` and
   every other key that server could read**, such as model provider keys. Do this even if the server only listened on
   `127.0.0.1`. Fixed by these changes:
   - `/api/client-config` is gone. The web app asks for the key once in each browser and keeps it until you sign out.
@@ -28,10 +28,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Changed
 
+- **Sessions created over HTTP now ask before a destructive tool runs.** `default_auto_approve` is now `false`, in the
+  shipped config and when the setting is missing. `bash`, `write`, `edit` and `delegate_pi` wait until someone approves
+  the call. Sessions restored after a restart ask too. **A script that prompts sessions now waits forever unless it
+  answers the calls or creates its sessions with `"auto_approve": true`.** To turn asking off for all new sessions, set
+  `default_auto_approve = true` under `[agent]`.
 - **Default LLM provider switched to DeepSeek** — all hardcoded `anthropic/claude-sonnet-4-20250514` defaults replaced with `deepseek/deepseek-chat`. Affected: `config/default.toml`, `AgentConfig::default()`, CLI `--model` flag default, and server `GRAPHIRM_MODEL` fallback. Set `DEEPSEEK_API_KEY` in your environment (or `.env`) to use the defaults out of the box. Anthropic remains a fully supported provider; pass `--model anthropic/<model>` or set `GRAPHIRM_MODEL=anthropic/<model>` to use it.
 
 ### Fixed
 
+- **"Approve Modified" in the web app ran the original arguments, not the edited ones.** The app sent the edited arguments
+  with `approve`, which ignores them. It now sends `modify`. **API change:** `approve` with `modified_args` is refused
+  with 400. Use `modify` to run changed arguments.
+- **A waiting approval was lost when the page was reloaded or the connection dropped.** Sessions now report it as
+  `pending_approval`, and the web app shows the card again. An approval that follows another one closely no longer
+  disappears, and an answer sent right after the event no longer fails.
 - **Workflow and multi-agent tests hang indefinitely** — root cause was a connection pool deadlock in `GraphStore::list_recent_nodes`. The method held the single r2d2 pool connection while calling `get_node()` in a loop, which tried to acquire a second connection from the same pool — deadlocking the calling thread. Fixed by rewriting the method as a single SQL query that fetches all five columns at once (matching the pattern already used in `get_agent_nodes`). This unblocked all 136 agent unit tests and all 59 server unit tests; `cargo test --lib` across the workspace now completes in under 0.3 s per crate.
 
 - **VS Code/Cursor extension panel fails on new session** — two root causes corrected:

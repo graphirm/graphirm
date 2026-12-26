@@ -71,6 +71,8 @@ export interface Session {
   max_session_tokens?: number | null;
   /** Server-side auto-approve state for destructive tools (seeds the UI toggle). */
   auto_approve?: boolean;
+  /** The tool call or pause that waits for a human now. */
+  pending_approval?: Omit<PendingApproval, 'session_id'>;
 }
 
 export interface SegmentPart {

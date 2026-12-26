@@ -39,7 +39,7 @@ interface ChatPaneProps {
   onAbort: () => void;
   onApprove: (nodeId: string) => void;
   onReject: (nodeId: string, reason?: string) => void;
-  onModify: (nodeId: string, modifiedArgs: string) => void;
+  onModify: (nodeId: string, modifiedArgs: unknown) => void;
   onClearSteer: () => void;
   chatCollapsed?: boolean;
   onToggleCollapse?: () => void;
@@ -386,6 +386,7 @@ export function ChatPane({
         {liveStepRows.length > 0 && <StepsRow key="live-steps" steps={liveStepRows} />}
         {showConfirm && pendingApproval && (
           <HitlOverlay
+            key={pendingApproval.node_id}
             approval={pendingApproval}
             onApprove={onApprove}
             onReject={onReject}

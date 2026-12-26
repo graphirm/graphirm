@@ -80,7 +80,7 @@ interface GraphCanvasProps {
   pendingApproval?: PendingApproval | null;
   onApprove?: (nodeId: string) => void;
   onReject?: (nodeId: string, reason?: string) => void;
-  onModify?: (nodeId: string, modifiedArgs: string) => void;
+  onModify?: (nodeId: string, modifiedArgs: unknown) => void;
   /** Window key handlers (arrows, Enter, r, Escape). Off while a keep-alive canvas is hidden. */
   hotkeysEnabled?: boolean;
 }
@@ -673,6 +673,7 @@ function GraphCanvasInner({
         )}
         {pendingApproval && !pendingApproval.is_pause && onApprove && onReject && onModify && (
           <HitlOverlay
+            key={pendingApproval.node_id}
             approval={pendingApproval}
             onApprove={onApprove}
             onReject={onReject}

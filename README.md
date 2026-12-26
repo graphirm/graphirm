@@ -180,7 +180,7 @@ port = 3000
 
 - **Tool permissions** — Per-agent config can allow or deny tools by name. Tools not listed default to allowed. Use `Deny` for tools you do not want an agent to call (e.g. deny `bash` for a subagent).
 - **Destructive tools** — `write`, `edit`, and `bash` can modify the filesystem or run arbitrary commands. Only these are subject to human-in-the-loop (HITL) gating.
-- **HITL gate** — The agent loop blocks before executing any destructive tool call and waits for a decision: `Approve`, `Reject(reason)`, or `Modify(new_args)`. Per-session auto-approve available via API or UI toggle.
+- **HITL gate** — The agent loop blocks before executing any destructive tool call and waits for a decision: `Approve`, `Reject(reason)`, or `Modify(new_args)`. Sessions made through the API ask by default. Auto-approve runs these calls without asking: switch it on for one session in the web app or the API, or for all new sessions with `default_auto_approve = true` under `[agent]`.
 - **Sandboxing** — There is no process or filesystem sandbox. Run Graphirm in a restricted environment (container, dedicated user) if you need isolation.
 
 ---
