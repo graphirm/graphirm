@@ -256,6 +256,11 @@ export function handleDecisionResult({ decision, error }) {
   }
 }
 
+/** Also true for an answered card, so that a late report does not ask again. */
+export function hasApprovalCard(nodeId) {
+  return [...document.querySelectorAll('.hitl-approval-card')].some((c) => c.dataset.nodeId === nodeId);
+}
+
 function waitingCards() {
   return [...document.querySelectorAll('.hitl-approval-card:not(.hitl-resolved-card)')];
 }

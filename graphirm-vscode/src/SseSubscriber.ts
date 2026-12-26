@@ -17,7 +17,9 @@ export class SseSubscriber implements vscode.Disposable {
 
   constructor(
     private readonly serverUrl: () => string,
-    private readonly onEvent: EventCallback
+    private readonly onEvent: EventCallback,
+    /** Runs on every connection, also after a lost one: events in between are gone. */
+    private readonly onOpen: (sessionId: string) => void
   ) {}
 
   subscribe(sessionId: string) {
@@ -28,10 +30,11 @@ export class SseSubscriber implements vscode.Disposable {
   }
 
   private async connect() {
-    if (!this.sessionId) return;
+    const sessionId = this.sessionId;
+    if (!sessionId) return;
 
     this.abortController = new AbortController();
-    const url = `${this.serverUrl()}/api/events/${this.sessionId}`;
+    const url = `${this.serverUrl()}/api/events/${sessionId}`;
 
     try {
       const res = await fetch(url, {
@@ -48,6 +51,7 @@ export class SseSubscriber implements vscode.Disposable {
       }
       // Reset backoff on successful connection
       this.reconnectDelay = 1000;
+      this.onOpen(sessionId);
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder();

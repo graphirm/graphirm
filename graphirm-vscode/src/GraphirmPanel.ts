@@ -57,7 +57,7 @@ export class GraphirmPanel implements vscode.Disposable {
       } else if (event.event === 'error') {
         this.statusBar.setStatus('failed');
       }
-    });
+    }, (sessionId) => void this.checkPendingApproval(sessionId));
 
     this.panel.webview.html = this.getHtml();
 
@@ -112,6 +112,8 @@ export class GraphirmPanel implements vscode.Disposable {
             session.status === 'running' ? 'thinking' : 'idle',
             session.agent
           );
+          // Loading cleared the messages, and with them any card that was already there.
+          await this.checkPendingApproval(id);
           break;
         }
         case 'send_prompt': {
@@ -164,6 +166,16 @@ export class GraphirmPanel implements vscode.Disposable {
     } catch (err) {
       this.post({ type: 'error', message: String(err) });
       this.statusBar.setStatus('failed');
+    }
+  }
+
+  /** The event that announces an approval is sent once. A panel that missed it asks the server. */
+  private async checkPendingApproval(sessionId: string) {
+    try {
+      const { pending_approval: request } = await ApiClient.getSession(sessionId);
+      if (request) this.post({ type: 'pending_approval', session_id: sessionId, request });
+    } catch (err) {
+      console.error('Graphirm: could not check for a waiting approval:', err);
     }
   }
 
