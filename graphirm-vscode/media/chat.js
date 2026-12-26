@@ -1,24 +1,9 @@
 import { getCurrentSessionId } from './main.js';
 
-/** Absolute API URL (webview origin is vscode-webview://). */
-function graphirmApiUrl(path) {
-  const base =
-    typeof window !== 'undefined' && window.__GRAPHIRM_SERVER__
-      ? String(window.__GRAPHIRM_SERVER__).replace(/\/$/, '')
-      : '';
-  return base ? `${base}${path}` : path;
-}
-
-function graphirmAuthHeaders(extra = {}) {
-  const h = { ...extra };
-  const k = typeof window !== 'undefined' && window.__GRAPHIRM_API_KEY__;
-  if (k) h.Authorization = `Bearer ${k}`;
-  return h;
-}
-
 let _send;
 let _thinking = false;
 let hitlPaused = false;
+let _pauseSending = false;
 
 export function initChat(send) {
   _send = send;
@@ -73,12 +58,15 @@ export function flushPendingPrompt(sessionId) {
 }
 
 export function handleChatMessage(msg) {
-  if (msg.type === 'session_loaded' || msg.type === 'refreshed') {
+  if (msg.type === 'session_loaded') {
     renderMessages(msg.messages || []);
+  } else if (msg.type === 'refreshed') {
+    renderMessages(msg.messages || [], waitingCards());
   } else if (msg.type === 'thinking_start') {
     setThinking(true);
   } else if (msg.type === 'thinking_end') {
     setThinking(false);
+    waitingCards().forEach((card) => card.remove()); // nothing waits once the agent has ended
   }
 }
 
@@ -89,10 +77,11 @@ function setThinking(on) {
   document.getElementById('send-btn').hidden = on;
 }
 
-function renderMessages(messages) {
+function renderMessages(messages, keep = []) {
   const container = document.getElementById('messages');
   container.innerHTML = '';
   messages.forEach(m => appendMessage(m, false));
+  container.append(...keep);
   container.scrollTop = container.scrollHeight;
 }
 
@@ -116,7 +105,7 @@ function appendMessage(msg, scroll = true) {
   if (scroll) container.scrollTop = container.scrollHeight;
 }
 
-/** A reply is not trusted: a script in it could read the key this page holds. Same rules as the web app. */
+/** A reply is not trusted: a script in it could press the approval buttons. Same rules as the web app. */
 function renderReply(text) {
   const body = DOMPurify.sanitize(marked.parse(text), {
     USE_PROFILES: { html: true },
@@ -146,13 +135,15 @@ function escapeHtml(str) {
 // ---------------------------------------------------------------------------
 
 export function renderPauseButton(sessionId) {
-  hitlPaused = false; // Reset for the incoming session — avoid stale state on session switch.
+  // Reset for the incoming session — avoid stale state on session switch.
+  hitlPaused = false;
+  _pauseSending = false;
   document.getElementById('hitl-pause-btn')?.remove();
   const btn = document.createElement('button');
   btn.id = 'hitl-pause-btn';
   btn.className = 'hitl-pause-btn';
   btn.textContent = '⏸ Pause';
-  btn.onclick = () => toggleHitlPause(sessionId, btn);
+  btn.onclick = () => toggleHitlPause(sessionId);
   const controls = document.querySelector('.session-controls');
   if (controls) controls.appendChild(btn);
 }
@@ -161,20 +152,15 @@ export function syncPauseButtonState(isPaused) {
   const btn = document.getElementById('hitl-pause-btn');
   if (!btn) return;
   hitlPaused = isPaused;
+  btn.title = '';
   btn.textContent = isPaused ? '▶ Resume' : '⏸ Pause';
   btn.classList.toggle('hitl-paused', isPaused);
 }
 
-function toggleHitlPause(sessionId, btn) {
-  hitlPaused = !hitlPaused;
-  const endpoint = hitlPaused ? 'pause' : 'resume';
-  fetch(graphirmApiUrl(`/api/sessions/${sessionId}/${endpoint}`), {
-    method: 'POST',
-    headers: graphirmAuthHeaders(),
-  })
-    .catch((err) => console.error('[HITL] pause/resume failed:', err));
-  btn.textContent = hitlPaused ? '▶ Resume' : '⏸ Pause';
-  btn.classList.toggle('hitl-paused', hitlPaused);
+function toggleHitlPause(sessionId) {
+  if (_pauseSending) return;
+  _pauseSending = true;
+  sendDecision({ session_id: sessionId, action: hitlPaused ? 'resume' : 'pause' });
 }
 
 // ---------------------------------------------------------------------------
@@ -185,6 +171,7 @@ export function renderApprovalCard({ node_id, tool_name, arguments: args, is_pau
   const card = document.createElement('div');
   card.className = 'hitl-approval-card';
   card.dataset.nodeId = node_id;
+  if (is_pause) card.dataset.pause = '';
 
   const argsStr = typeof args === 'string' ? args : JSON.stringify(args, null, 2);
   const title = is_pause
@@ -220,6 +207,7 @@ export function renderApprovalCard({ node_id, tool_name, arguments: args, is_pau
       <textarea class="hitl-args-edit" id="hitl-args-edit-${eNid}">${escapeHtml(argsStr)}</textarea>
       <button class="hitl-btn hitl-modify-confirm" onclick="hitlModifyConfirm('${eSid}', '${eNid}')">Run modified</button>
     </div>
+    <div class="hitl-status" role="status"></div>
   `;
 
   const container = document.getElementById('messages');
@@ -227,26 +215,65 @@ export function renderApprovalCard({ node_id, tool_name, arguments: args, is_pau
   card.scrollIntoView({ behavior: 'smooth' });
 }
 
-function postHitlAction(sessionId, nodeId, body) {
-  fetch(graphirmApiUrl(`/api/graph/${sessionId}/node/${nodeId}/action`), {
-    method: 'POST',
-    headers: graphirmAuthHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify(body),
-  }).catch((err) => console.error('[HITL] action request failed:', err));
+/** The page may not call the server, so the extension does. Its answer comes back to `handleDecisionResult`. */
+function sendDecision(decision) {
+  _send({ type: 'hitl_decision', decision });
 }
 
-function resolveHitlCard(nodeId, summary) {
-  const card = document.querySelector(`.hitl-approval-card[data-node-id="${nodeId}"]`);
-  if (card) {
-    card.innerHTML = `<div class="hitl-resolved">${escapeHtml(summary)}</div>`;
+const DONE = {
+  approve: () => '✓ Approved',
+  reject: (decision) => `✕ Rejected: ${decision.reason}`,
+  modify: () => '✎ Modified and approved',
+  resume: () => '▶ Resumed',
+};
+
+/** What the server said to a decision. Only now may the page say that it happened. */
+export function handleDecisionResult({ decision, error }) {
+  const { action, session_id, node_id } = decision;
+  const ofSession = action === 'pause' || action === 'resume';
+  if (ofSession && session_id === getCurrentSessionId()) {
+    _pauseSending = false;
+    if (!error) {
+      syncPauseButtonState(action === 'pause');
+    } else {
+      const btn = document.getElementById('hitl-pause-btn');
+      if (btn) {
+        btn.textContent = action === 'pause' ? '⏸ Pause (failed, try again)' : '▶ Resume (failed, try again)';
+        btn.title = error;
+      }
+    }
+  }
+  // Pausing has no card. Resuming answers the pause card, whichever button was used.
+  const card = waitingCards().find((c) =>
+    ofSession ? action === 'resume' && 'pause' in c.dataset : c.dataset.nodeId === node_id
+  );
+  if (!card) return;
+  if (error) {
+    setCardStatus(card, `Failed: ${error}`, false);
+  } else {
+    card.innerHTML = `<div class="hitl-resolved">${escapeHtml(DONE[action](decision))}</div>`;
     card.classList.add('hitl-resolved-card');
   }
 }
 
+function waitingCards() {
+  return [...document.querySelectorAll('.hitl-approval-card:not(.hitl-resolved-card)')];
+}
+
+function setCardStatus(card, text, sending) {
+  card.querySelector('.hitl-status').textContent = text;
+  card.querySelectorAll('button').forEach((button) => (button.disabled = sending));
+}
+
+function decide(decision) {
+  const card = waitingCards().find((c) => c.dataset.nodeId === decision.node_id);
+  if (card) setCardStatus(card, 'Sending…', true);
+  sendDecision(decision);
+}
+
 // Exposed on window so inline onclick handlers work inside the ES module.
 window.hitlApprove = function hitlApprove(sessionId, nodeId) {
-  postHitlAction(sessionId, nodeId, { action: 'approve' });
-  resolveHitlCard(nodeId, '✓ Approved');
+  decide({ session_id: sessionId, node_id: nodeId, action: 'approve' });
 };
 
 window.hitlShowReject = function hitlShowReject(nodeId) {
@@ -255,8 +282,7 @@ window.hitlShowReject = function hitlShowReject(nodeId) {
 
 window.hitlReject = function hitlReject(sessionId, nodeId) {
   const reason = document.getElementById(`hitl-reason-${nodeId}`).value;
-  postHitlAction(sessionId, nodeId, { action: 'reject', reason });
-  resolveHitlCard(nodeId, `✕ Rejected: ${reason}`);
+  decide({ session_id: sessionId, node_id: nodeId, action: 'reject', reason });
 };
 
 window.hitlModify = function hitlModify(sessionId, nodeId) {
@@ -269,19 +295,13 @@ window.hitlModifyConfirm = function hitlModifyConfirm(sessionId, nodeId) {
   try {
     args = JSON.parse(raw);
   } catch (_e) {
-    alert('Invalid JSON in modified arguments');
+    const card = waitingCards().find((c) => c.dataset.nodeId === nodeId);
+    setCardStatus(card, 'The changed arguments are not valid JSON. Nothing was sent.', false);
     return;
   }
-  postHitlAction(sessionId, nodeId, { action: 'modify', modified_args: args });
-  resolveHitlCard(nodeId, '✎ Modified and approved');
+  decide({ session_id: sessionId, node_id: nodeId, action: 'modify', modified_args: args });
 };
 
 window.hitlResume = function hitlResume(sessionId, nodeId) {
-  fetch(graphirmApiUrl(`/api/sessions/${sessionId}/resume`), {
-    method: 'POST',
-    headers: graphirmAuthHeaders(),
-  })
-    .catch((err) => console.error('[HITL] resume request failed:', err));
-  resolveHitlCard(nodeId, '▶ Resumed');
-  syncPauseButtonState(false);
+  decide({ session_id: sessionId, node_id: nodeId, action: 'resume' });
 };

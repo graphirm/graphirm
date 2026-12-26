@@ -1,5 +1,5 @@
 import { initSessions, handleSessionsMessage } from './sessions.js';
-import { initChat, handleChatMessage, flushPendingPrompt, renderApprovalCard, renderPauseButton, syncPauseButtonState } from './chat.js';
+import { initChat, handleChatMessage, flushPendingPrompt, renderApprovalCard, handleDecisionResult, renderPauseButton, syncPauseButtonState } from './chat.js';
 import { initGraph, handleGraphMessage } from './graph.js';
 
 const vscode = acquireVsCodeApi();
@@ -43,6 +43,9 @@ window.addEventListener('message', ({ data: msg }) => {
     case 'sse':
       handleSseEvent(msg.event);
       break;
+    case 'hitl_result':
+      handleDecisionResult(msg);
+      break;
     case 'error':
       console.error('Graphirm error:', msg.message);
       break;
@@ -66,9 +69,11 @@ function handleSseEvent({ event, data }) {
       send({ type: 'refresh', session_id: sessionId });
     }
   } else if (event === 'awaiting_approval') {
-    const sessionId = getCurrentSessionId();
-    renderApprovalCard({ ...data, session_id: sessionId });
-    if (data.is_pause) syncPauseButtonState(true);
+    // The server wraps each payload: { session_id, event_type, data }.
+    const { session_id, data: request } = data;
+    if (session_id !== getCurrentSessionId()) return;
+    renderApprovalCard({ ...request, session_id });
+    if (request.is_pause) syncPauseButtonState(true);
   }
 }
 
