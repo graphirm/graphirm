@@ -1,20 +1,19 @@
 # graphirm
 
-Graph-native coding agent in Rust. Every interaction, tool call, file read, and knowledge entity is stored as a typed node in a persistent graph. The graph is the session, the memory, the audit trail, and the context window — all at once.
+Graphirm is a tool that records agent work in a typed graph. It runs a coding agent, and stores every message, tool call, file change and approval as a typed node or edge you can query later.
 
-Single static binary. No Docker. No runtime dependencies.
+It is one Rust binary with an embedded SQLite store. The agent also calls programs that must be installed: `bash`, `git`, `rg` (ripgrep) for search, and `cargo` for `cargo_check`. The browser UI is read from `web-app/dist/` or `web/` on disk.
 
 ---
 
 ## Why a graph?
 
-Every other coding agent stores conversations as linear message arrays. Graphirm stores everything as a graph. That difference unlocks:
+Many coding agents keep a conversation as a list of messages. Graphirm keeps it as a graph, which allows:
 
 - **Relevance-scored context** — PageRank + recency decay + edge type weights + BFS distance, not "last N messages"
-- **Cross-session memory** — available when `EMBEDDING_BACKEND` is set. Knowledge nodes are then embedded, and high-PageRank matches can surface in a later session. It is off on app.graphirm.ai, where that variable is unset.
+- **Cross-session memory** — available when `EMBEDDING_BACKEND` is set. Knowledge nodes are then embedded, and high-PageRank matches can surface in a later session. It is off by default.
 - **Entity extraction** — GLiNER2 ONNX or LLM-based extraction of entities and relationships for semantic search
-- **Task DAGs** — tasks form a dependency graph, trackable and replayable
-- **Multi-agent coordination** — subagents write nodes into a shared graph; any agent can traverse them
+- **Delegation to Pi** — `serve` can hand a task to the Pi coding agent and record its run in the same graph. It is off by default (`[agent.pi]`).
 - **Session replay** — the graph _is_ the audit trail
 - **Soft escalation** — detects repeated tool calls and gracefully prompts synthesis before hard limits
 
@@ -28,37 +27,49 @@ Every other coding agent stores conversations as linear message arrays. Graphirm
 # Build
 cargo build --release
 
-# Set your API key (DeepSeek is the default provider)
-export DEEPSEEK_API_KEY=sk-...
+# Set your API key (OpenRouter is the default provider)
+export OPENROUTER_API_KEY=sk-or-...
 
 # Start a chat session
 ./target/release/graphirm chat
-
-# Use a different provider/model
-./target/release/graphirm chat --model anthropic/claude-opus-4-5
-./target/release/graphirm chat --model openai/gpt-4o
-./target/release/graphirm chat --model ollama/qwen2.5:72b
-
-# Or set via environment variable
-export GRAPHIRM_MODEL=deepseek/deepseek-chat
-./target/release/graphirm chat
 ```
 
-The graph database is stored at `~/.graphirm/graph.db` by default. Override with `--db /path/to/graph.db`.
+**Which model runs:** the shipped `config/default.toml` sends every turn to `google/gemini-3.8-flash` through OpenRouter, whatever model you choose. To use your own choice, delete the sections of that file whose names start with `agent.routing` or `agent.adaptive_routing`. Then set the key for your provider and pass `--model`:
 
-### Browser UI (React whiteboard + chat)
+```bash
+./target/release/graphirm chat --model deepseek/deepseek-chat   # needs DEEPSEEK_API_KEY
+./target/release/graphirm chat --model anthropic/claude-opus-4-5   # needs ANTHROPIC_API_KEY
+./target/release/graphirm chat --model openai/gpt-4o   # needs OPENAI_API_KEY
+./target/release/graphirm chat --model ollama/qwen2.5:72b   # local, no key
+```
+
+The terminal UI has no approval gate: `bash`, `write` and `edit` run without asking. Use the browser UI or the extension to approve each call.
+
+The graph database is stored in your data folder by default, which is `~/.local/share/graphirm/graph.db` on Linux. Override with `--db /path/to/graph.db`.
+
+### Browser UI
 
 ```bash
 # Build the web UI once (or after changes)
 cd web-app && npm install && npm run build && cd ..
 
-# Start the server — web UI is served automatically
+# Set your model key, and choose a key that clients will sign in with
+export OPENROUTER_API_KEY=sk-or-...
+export GRAPHIRM_API_KEY="$(openssl rand -hex 32)"
+echo "$GRAPHIRM_API_KEY"
+
+# Work in the current folder. Without this, sessions use /data/workspaces, the Docker path
+export GRAPHIRM_DISABLE_WORKSPACES=1
+
+# Start the server, which also serves the web UI
 ./target/release/graphirm serve
 
-# Open http://localhost:3000 in your browser
+# Open http://localhost:5555 and enter the GRAPHIRM_API_KEY printed above
 ```
 
-Features: interactive graph whiteboard (pan/zoom/drag), node expansion with markdown + syntax highlighting, three layout modes (DAG, timeline, free), canvas annotations, steer-from-node, HITL approval cards, per-session auto-approve.
+`serve` listens on `127.0.0.1:5555` unless you pass `--host` and `--port`. It takes its model from `GRAPHIRM_MODEL`, once the routing sections described above are deleted.
+
+Features: interactive graph whiteboard (pan/zoom/drag), node expansion with markdown + syntax highlighting, four layout modes (DAG, timeline, masonry, free), canvas annotations, steer-from-node, HITL approval cards, per-session auto-approve.
 
 #### HTTP server security
 
@@ -68,7 +79,7 @@ Features: interactive graph whiteboard (pan/zoom/drag), node expansion with mark
 - REST clients send **`Authorization: Bearer <key>`**. Browser **`EventSource`** cannot set headers; use **`?token=<key>`** on the SSE URL (supported for streams).
 - **`GRAPHIRM_ALLOWED_ORIGINS`** — optional comma-separated list of other websites that may use the API from a browser, for example `https://app.example.com,http://localhost:5173`. If unset, only the server's own pages can. Paths and `*` are refused when the server starts.
 
-**Disabling shell on shared hosts:** in `config/default.toml`, under **`[agent]`**, set **`disable_bash = true`**. The agent will not receive the `bash` tool in its API schema, and any direct `bash` call fails with a clear error; a short system-prompt notice explains the restriction. Subagents spawned via `delegate` inherit the same lock when the parent session has it enabled.
+**Disabling shell on shared hosts:** in `config/default.toml`, under **`[agent]`**, set **`disable_bash = true`**. The agent will not receive the `bash` tool in its API schema, and any direct `bash` call fails with a clear error; a short system-prompt notice explains the restriction.
 
 **Per-session LLM token cap:** set **`max_session_tokens`** (e.g. `500000`) under **`[agent]`** to limit cumulative completion usage (each turn adds `input_tokens + output_tokens` from the provider). When the cap is exceeded, the in-flight assistant message is still saved, streaming ends with **`message_end`**, and the session status becomes **`token_cap_exceeded`**. `GET /api/sessions/:id` includes **`tokens_used`** and **`max_session_tokens`**. Omit the field or set it only in deploy config for unlimited usage (default).
 
@@ -76,18 +87,15 @@ Features: interactive graph whiteboard (pan/zoom/drag), node expansion with mark
 
 **VS Code / Cursor extension:** **Graphirm → `graphirm.apiKey`** in settings.
 
-Design notes and production checklist: [`docs/plans/2026-04-01-public-readiness-p1-design.md`](docs/plans/2026-04-01-public-readiness-p1-design.md).
-
 ### VS Code / Cursor extension
 
 ```bash
-# Start the server
-./target/release/graphirm serve
-
-# Build and install the extension
-cd graphirm-vscode && npm run build
-# Then: Extensions: Install from VSIX... in Cursor/VS Code
+# Start the server as shown under "Browser UI", then package the extension
+cd graphirm-vscode && npm install && npm run package
+# Then: Extensions: Install from VSIX... in Cursor/VS Code, and choose the .vsix file
 ```
+
+Put your `GRAPHIRM_API_KEY` in the `graphirm.apiKey` setting.
 
 Open the panel: `Ctrl+Shift+P` → **Graphirm: Open Panel**
 
@@ -95,16 +103,15 @@ Open the panel: `Ctrl+Shift+P` → **Graphirm: Open Panel**
 
 ## Supported providers
 
-Set `GRAPHIRM_MODEL=<provider>/<model>` or pass `--model` at runtime.
+Use `--model <provider>/<model>` with `chat`, and `GRAPHIRM_MODEL=<provider>/<model>` with `serve`. The shipped config overrides both: see [Terminal UI](#terminal-ui).
 
 | Provider | Env var | Example model |
 |----------|---------|---------------|
-| DeepSeek (default) | `DEEPSEEK_API_KEY` | `deepseek/deepseek-chat` |
+| DeepSeek | `DEEPSEEK_API_KEY` | `deepseek/deepseek-chat` |
 | Anthropic | `ANTHROPIC_API_KEY` | `anthropic/claude-opus-4-5` |
 | OpenAI | `OPENAI_API_KEY` | `openai/gpt-4o` |
-| OpenRouter | `OPENROUTER_API_KEY` | `openrouter/qwen/qwen3-coder:free` |
+| OpenRouter (default) | `OPENROUTER_API_KEY` | `openrouter/qwen/qwen3-coder:free` |
 | Ollama (local) | — | `ollama/qwen2.5:72b` |
-| 17+ more via rig-core | varies | see rig-core docs |
 
 ---
 
@@ -114,7 +121,7 @@ Set `GRAPHIRM_MODEL=<provider>/<model>` or pass `--model` at runtime.
 graphirm/
 ├── crates/
 │   ├── graph/          # GraphStore — SQLite + petgraph, node/edge CRUD, PageRank, BFS, HNSW
-│   ├── llm/            # LLM provider trait — Anthropic, OpenAI, DeepSeek, Ollama, 17+ via rig-core
+│   ├── llm/            # LLM provider trait — Anthropic, OpenAI, DeepSeek, Ollama, OpenRouter
 │   ├── tools/          # Built-in tools — bash, read, write, edit, grep, find, ls, fetch_url, graph_query
 │   ├── agent/          # Agent loop, context engine, multi-agent, knowledge extraction, HITL
 │   ├── tui/            # Terminal UI — ratatui chat panel + graph explorer
@@ -149,38 +156,26 @@ A greedy knapsack fills the token budget with the highest-scored nodes. Knowledg
 
 ## Configuration
 
-`config/default.toml`:
+Graphirm reads `config/default.toml` from the folder you start it in, or the file named in `GRAPHIRM_CONFIG`. For example:
 
 ```toml
-[model]
-provider = "deepseek"
-name = "deepseek-chat"
-temperature = 0.7
-max_tokens = 8192
-
-[graph]
-database_path = "~/.graphirm/graph.db"
-max_connections = 20
-
 [agent]
-max_iterations = 50
-parallel_tool_calls = true
 soft_escalation_turn = 8
 soft_escalation_threshold = 2
-# workspaces_root = "/workspaces"  # enable per-session isolated workspace directories
-
-[server]
-host = "127.0.0.1"
-port = 3000
+default_auto_approve = false
 ```
+
+Only `[agent]`, its sub-tables and `[permissions]` are read. The host and port come from `--host` and `--port`, and the database path from `--db`.
+
+The shipped file turns on model routing (`[agent.routing]` and `[agent.adaptive_routing]`), which chooses the model for each turn.
 
 ---
 
 ## Security model
 
-- **Tool permissions** — Per-agent config can allow or deny tools by name. Tools not listed default to allowed. Use `Deny` for tools you do not want an agent to call (e.g. deny `bash` for a subagent).
-- **Destructive tools** — `write`, `edit`, and `bash` can modify the filesystem or run arbitrary commands. Only these are subject to human-in-the-loop (HITL) gating.
-- **HITL gate** — The agent loop blocks before executing any destructive tool call and waits for a decision: `Approve`, `Reject(reason)`, or `Modify(new_args)`. Sessions made through the API ask by default. Auto-approve runs these calls without asking: switch it on for one session in the web app or the API, or for all new sessions with `default_auto_approve = true` under `[agent]`.
+- **Tool permissions** — Per-agent config can allow or deny tools by name. Tools not listed default to allowed. Use `Deny` for tools you do not want an agent to call.
+- **Destructive tools** — `bash`, `write`, `edit`, `delegate_pi` and any script plugin marked destructive can change files or run commands. Only these are subject to human-in-the-loop (HITL) gating.
+- **HITL gate** — The agent loop blocks before executing any destructive tool call and waits for a decision: `Approve`, `Reject(reason)`, or `Modify(new_args)`. Sessions made through the API ask by default. Auto-approve runs these calls without asking: switch it on for one session in the web app or the API, or for all new sessions with `default_auto_approve = true` under `[agent]`. The terminal UI has no approval gate.
 - **Sandboxing** — There is no process or filesystem sandbox. Run Graphirm in a restricted environment (container, dedicated user) if you need isolation.
 
 ---
@@ -197,31 +192,20 @@ The directory is capped at 256 MiB. Older `*.jsonl` files are deleted to make ro
 
 ## Knowledge extraction
 
-Post-turn entity extraction supports three backends:
+After a turn, `serve` can extract entities with one of two backends:
 
-| Backend | Cost | Latency | Offline |
-|---------|------|---------|---------|
-| **LLM** (default) | API cost per turn | Higher | No |
-| **Local** (GLiNER2 ONNX) | None | Low, CPU-bound | Yes |
-| **Hybrid** | API for descriptions only | Medium | Partial |
+| Backend | Cost | Offline | When it is used |
+|---------|------|---------|-----------------|
+| **LLM** (default) | API cost per turn | No | unless the local backend is available |
+| **Local** (GLiNER2 ONNX) | None | Yes | when built with `--features local-extraction` and a model is found |
 
-Example config for local (zero-cost, offline) extraction:
-
-```toml
-[extraction]
-enabled = true
-backend = { local = { model_dir = "~/.cache/graphirm/gliner2" } }
-entity_types = ["function", "api", "pattern", "decision"]
-min_confidence = 0.7
-```
-
-Build with `--features local-extraction` to enable the GLiNER2 ONNX backend.
+`GLINER2_MODEL_DIR` names the model folder; see the [setup guide](docs/guides/gliner2-setup.md). Set `GRAPHIRM_EXTRACTION=0` to turn extraction off.
 
 ---
 
 ## Per-session workspaces
 
-Set `workspaces_root` in `config/default.toml` to give each session an isolated filesystem directory:
+Set `workspaces_root` in `config/default.toml` to give each session its own working directory. The shipped file uses `/data/workspaces`, which suits the Docker image. Elsewhere, change it to a folder you can write to, or set `GRAPHIRM_DISABLE_WORKSPACES=1`:
 
 ```toml
 [agent]
@@ -236,10 +220,10 @@ Sessions get `<root>/<workspace>/` as their working directory. The workspace nam
 
 | Component | Library |
 |-----------|---------|
-| Language | Rust (stable, MSRV 1.85) |
+| Language | Rust (stable, MSRV 1.88) |
 | Graph DB | rusqlite + petgraph (custom layer) |
 | Vector index | instant-distance (HNSW) |
-| LLM | rig-core 0.31+ (17+ providers) |
+| LLM | rig-core 0.33 (Anthropic, OpenAI, DeepSeek, Ollama, OpenRouter) |
 | TUI | ratatui |
 | HTTP | axum + SSE |
 | Async | tokio |
@@ -249,4 +233,4 @@ Sessions get `<root>/<workspace>/` as their working directory. The workspace nam
 
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE).
