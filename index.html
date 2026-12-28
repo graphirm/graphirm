@@ -17,9 +17,7 @@
   <div class="container">
     <span class="logo">graph<span>irm</span></span>
     <div class="links">
-      <a href="https://app.graphirm.ai" class="btn-nav-primary">Try it live →</a>
       <a href="https://github.com/graphirm/graphirm">GitHub</a>
-      <a href="https://github.com/graphirm/graphirm/releases">Releases</a>
       <a href="https://github.com/graphirm/graphirm/blob/main/README.md">Docs</a>
     </div>
   </div>
@@ -31,27 +29,29 @@
   <section class="hero">
     <div class="container">
       <h1>A coding agent where<br/><em>the graph is the product</em></h1>
-      <p>Every decision, tool call, and file edit is a node you can navigate, replay, and steer. Not a chat log — a knowledge graph that grows with your project.</p>
+      <p>Every decision, tool call, and file edit is a node you can navigate, replay, and steer. Graphirm records agent work in a typed graph, so you can query it later.</p>
       <div class="hero-actions">
-        <a class="btn btn-primary" href="https://app.graphirm.ai">Try it live →</a>
-        <a class="btn btn-secondary" href="https://github.com/graphirm/graphirm">View on GitHub</a>
+        <a class="btn btn-primary" href="https://github.com/graphirm/graphirm">View on GitHub</a>
+        <a class="btn btn-secondary" href="#install">Run it yourself ↓</a>
       </div>
 
       <div class="demo">
         <div class="demo-bar">
           <span class="r"></span><span class="y"></span><span class="g"></span>
         </div>
-        <pre><span class="comment"># Start the Graphirm server</span>
-<span class="prompt">$</span> graphirm serve
-<span class="output">INFO graphirm_server: Starting on 127.0.0.1:5555</span>
+        <pre><span class="comment"># Start the server with your model key and a sign-in key</span>
+<span class="prompt">$</span> export OPENROUTER_API_KEY=sk-or-... GRAPHIRM_DISABLE_WORKSPACES=1
+<span class="prompt">$</span> export GRAPHIRM_API_KEY="$(openssl rand -hex 32)"
+<span class="prompt">$</span> ./target/release/graphirm serve
+<span class="output">Starting Graphirm server on 127.0.0.1:5555</span>
 
-<span class="comment"># Every message, tool call, and file edit becomes a graph node</span>
+<span class="comment"># From another terminal, with the same key: create a session</span>
 <span class="prompt">$</span> curl -s -X POST localhost:5555/api/sessions \
-    -d '{"name":"fix-auth-bug"}'
-<span class="output">{"id":"3fa85f64","name":"fix-auth-bug","status":"idle"}</span>
+    -H "Authorization: Bearer $GRAPHIRM_API_KEY" \
+    -H "Content-Type: application/json" -d '{}'
+<span class="output">{"id":"97810cf0-…","status":"idle","auto_approve":false, …}</span>
 
-<span class="comment"># Open the web UI at http://localhost:5555</span>
-<span class="comment"># Chat pane on the left, live graph explorer on the right</span></pre>
+<span class="comment"># Or open http://localhost:5555 and sign in with the key</span></pre>
       </div>
     </div>
   </section>
@@ -65,19 +65,19 @@
         <div class="feature-card">
           <div class="icon">⬡</div>
           <h3>Cross-session memory</h3>
-          <p>Knowledge nodes persist across sessions. PageRank surfaces what matters — not just what was said last.</p>
+          <p>Knowledge nodes stay in the graph after a session ends. With an embedding model set up, later sessions can find them again. Off by default.</p>
         </div>
 
         <div class="feature-card">
           <div class="icon">↗</div>
           <h3>Context by relevance</h3>
-          <p>Graph traversal + edge weights build the context window. Relevant history from 10 sessions ago beats verbatim recency.</p>
+          <p>The context window is filled by a score: how recent a node is, how it is linked, how close it is, and its PageRank.</p>
         </div>
 
         <div class="feature-card">
           <div class="icon">⎇</div>
-          <h3>Multi-agent coordination</h3>
-          <p>Subagents write nodes into a shared graph. Any agent can traverse them. No message-passing, no shared state bugs.</p>
+          <h3>Hand work to Pi</h3>
+          <p>The server can pass a task to the Pi coding agent and record its run in the same graph. Off by default.</p>
         </div>
 
         <div class="feature-card">
@@ -87,15 +87,15 @@
         </div>
 
         <div class="feature-card">
-          <div class="icon">△</div>
-          <h3>Task DAG</h3>
-          <p>Tasks form a directed acyclic graph with <code>depends_on</code> edges — visible, trackable, resumable across restarts.</p>
+          <div class="icon">✓</div>
+          <h3>You approve the risky calls</h3>
+          <p>In the web UI and the VS Code extension, shell commands and file changes wait for you to approve or reject them. Each decision is saved in the graph. The terminal UI doesn't ask.</p>
         </div>
 
         <div class="feature-card">
           <div class="icon">▣</div>
-          <h3>Single Rust binary</h3>
-          <p>No Docker, no Python, no runtime deps. One static binary + SQLite. Runs on any server or laptop.</p>
+          <h3>One Rust binary</h3>
+          <p>With an embedded SQLite store. The agent also uses <code>bash</code>, <code>git</code> and <code>rg</code>, plus <code>cargo</code> for Rust projects.</p>
         </div>
 
       </div>
@@ -122,23 +122,23 @@
   <!-- Install -->
   <section class="install" id="install">
     <div class="container">
-      <h2>Self-host in minutes</h2>
+      <h2>Run it yourself</h2>
       <div class="install-steps">
 
         <div class="install-step">
           <div class="step-num">1</div>
           <div class="step-body">
-            <h4>Clone and build (Rust 1.88+ required)</h4>
-            <code>git clone https://github.com/graphirm/graphirm && cd graphirm && cargo build --release</code>
+            <h4>Clone and build (needs Rust 1.88+ and Node.js)</h4>
+            <code>git clone https://github.com/graphirm/graphirm && cd graphirm && cargo build --release && (cd web-app && npm install && npm run build)</code>
           </div>
         </div>
 
         <div class="install-step">
           <div class="step-num">2</div>
           <div class="step-body">
-            <h4>Set your LLM API key and start the server</h4>
-            <code>export GRAPHIRM_MODEL=openrouter/qwen/qwen3-coder-next && export OPENROUTER_API_KEY=sk-or-... && ./target/release/graphirm serve</code>
-            <p>Supports Anthropic, OpenAI, DeepSeek, Ollama, and OpenRouter via <code>GRAPHIRM_MODEL</code>.</p>
+            <h4>Set your keys and start the server</h4>
+            <code>export OPENROUTER_API_KEY=sk-or-... GRAPHIRM_DISABLE_WORKSPACES=1 GRAPHIRM_API_KEY="$(openssl rand -hex 32)"; echo "$GRAPHIRM_API_KEY"; ./target/release/graphirm serve</code>
+            <p>This prints the key you sign in with. Graphirm also works with Anthropic, OpenAI, DeepSeek and Ollama: the <a href="https://github.com/graphirm/graphirm/blob/main/README.md#terminal-ui">README</a> shows how to change the model.</p>
           </div>
         </div>
 
@@ -146,8 +146,7 @@
           <div class="step-num">3</div>
           <div class="step-body">
             <h4>Open the web UI</h4>
-            <code>open http://localhost:5555</code>
-            <p>Interactive whiteboard with chat pane, graph explorer, node expansion, and canvas annotations.</p>
+            <p>Go to <a href="http://localhost:5555">http://localhost:5555</a> and enter the key.</p>
           </div>
         </div>
 
@@ -161,7 +160,6 @@
   <div class="container">
     <span>Graphirm — MIT License — built with Rust</span>
     <div style="display:flex;gap:20px">
-      <a href="https://app.graphirm.ai">Live App</a>
       <a href="https://github.com/graphirm/graphirm">GitHub</a>
       <a href="https://github.com/graphirm/graphirm/blob/main/README.md">Docs</a>
     </div>
