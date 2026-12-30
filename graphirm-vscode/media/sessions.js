@@ -1,4 +1,4 @@
-import { setCurrentSessionId } from './main.js';
+import { getCurrentSessionId, setCurrentSessionId } from './main.js';
 
 let _send;
 let _sessions = [];
@@ -47,13 +47,15 @@ function renderSessionList() {
     sel.innerHTML = '<option value="">— no sessions —</option>';
     return;
   }
-  sel.innerHTML = '';
+  // Until a session is open, none may look selected: picking the selected one does not report a change.
+  sel.innerHTML = '<option value="" disabled>— choose a session —</option>';
   for (const s of _sessions) {
     const opt = document.createElement('option');
     opt.value = s.id;
     opt.textContent = `[${s.status}] ${s.agent}`;
     sel.appendChild(opt);
   }
+  sel.value = getCurrentSessionId() ?? '';
 }
 
 function selectSession(id) {
