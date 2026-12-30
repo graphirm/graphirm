@@ -19,6 +19,7 @@ const bundle = async (entry, options) =>
 let hostCode, pageCode, server, baseUrl;
 let received = []; // what the server got
 let answer; // what it says next: [status, body]
+let sessions; // the sessions that the server lists
 let waiting; // the approval that the server reports with the session
 let stream; // the open event stream
 let closePanel; // ends that stream, or the test never exits
@@ -45,6 +46,7 @@ before(async () => {
       if (req.url === '/api/sessions/s1') {
         return res.end(JSON.stringify({ id: 's1', agent: 'a', status: 'running', pending_approval: waiting }));
       }
+      if (req.url === '/api/sessions') return res.end(JSON.stringify(sessions));
       return res.end(isGraph ? '{"nodes":[],"edges":[]}' : '[]');
     });
   });
@@ -69,6 +71,7 @@ afterEach(() => closePanel());
 beforeEach(() => {
   received = [];
   answer = [204, ''];
+  sessions = [];
   waiting = undefined;
 });
 
@@ -80,8 +83,8 @@ function pageFetch(html) {
     : () => Promise.reject(new TypeError('Refused to connect: blocked by the Content-Security-Policy'));
 }
 
-/** Open the panel with one session, as the extension does. */
-async function openPanel() {
+/** Open the panel with one session just created, or with only the list of sessions, as after a restart. */
+async function openPanel({ created = true } = {}) {
   let toHost, window;
   const settings = { serverUrl: baseUrl, apiKey: 'test-key' };
   const panel = {
@@ -128,7 +131,10 @@ async function openPanel() {
   };
   window.acquireVsCodeApi = () => ({ postMessage: (msg) => toHost(structuredClone(msg)) });
   window.eval(pageCode);
-  panel.webview.postMessage({ type: 'session_created', session: { id: 's1', agent: 'a', status: 'running' } });
+  if (created) {
+    await settle(); // the list arrives first
+    panel.webview.postMessage({ type: 'session_created', session: { id: 's1', agent: 'a', status: 'running' } });
+  }
   await settle();
 
   const document = window.document;
@@ -136,6 +142,15 @@ async function openPanel() {
     html,
     reopen: async () => {
       await toHost({ type: 'select_session', id: 's1' });
+      await settle();
+    },
+    list: () => document.getElementById('session-select'),
+    /** Pick from the list. As in a browser, picking what is already selected does nothing. */
+    choose: async (id) => {
+      const list = document.getElementById('session-select');
+      if (list.value === id) return;
+      list.value = id;
+      list.dispatchEvent(new window.Event('change'));
       await settle();
     },
     cards: () => document.querySelectorAll('.hitl-approval-card').length,
@@ -267,6 +282,24 @@ test('opening a session shows the approval it waits for, once, and it can be ans
   await page.click('.hitl-approve');
   assert.deepEqual(received.map((r) => [r.url, r.body]), [[ACTION, { action: 'approve' }]]);
   assert.match(page.card().textContent, /Approved/);
+});
+
+test('the only session can be opened from the list, and shows the approval it waits for', async () => {
+  sessions = [{ id: 's1', agent: 'a', status: 'running' }];
+  waiting = REQUEST;
+  const page = await openPanel({ created: false });
+  assert.equal(page.list().value, '', 'a session shows as selected, but none is open');
+  await page.choose('s1');
+  assert.equal(page.list().value, 's1');
+  assert.equal(page.cards(), 1);
+  await page.click('.hitl-approve');
+  assert.deepEqual(received.map((r) => [r.url, r.body]), [[ACTION, { action: 'approve' }]]);
+});
+
+test('a session created while others are listed shows as selected', async () => {
+  sessions = [{ id: 's0', agent: 'a', status: 'idle' }];
+  const page = await openPanel();
+  assert.equal(page.list().value, 's1');
 });
 
 test('opening a paused session shows its card and the Resume button', async () => {
