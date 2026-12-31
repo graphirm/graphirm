@@ -237,6 +237,51 @@ mod tests {
         assert_eq!(session.current_turn(), 3);
     }
 
+    /// A restart must not start `max_session_tokens` over (B-0015).
+    #[tokio::test]
+    async fn test_restored_session_keeps_its_token_count_and_cap() {
+        use graphirm_agent::{EventBus, Session, run_agent_loop};
+        use graphirm_llm::{MockProvider, MockResponse, stream::TokenUsage};
+
+        async fn answer(session: &Session, llm: &Arc<MockProvider>) {
+            session.add_user_message("go").await.unwrap();
+            let tools = graphirm_tools::ToolRegistry::new();
+            let (events, cancel) = (EventBus::new(), Default::default());
+            // The cap ends the run, as a result or as an error: the counts below tell which.
+            let _ = run_agent_loop(session, llm.clone(), &tools, &events, &cancel).await;
+        }
+
+        let graph = Arc::new(GraphStore::open_memory().unwrap());
+        let config = AgentConfig {
+            max_session_tokens: Some(100),
+            ..AgentConfig::default()
+        };
+        let reply = |input, output| {
+            let usage = TokenUsage::new(input, output);
+            MockResponse::text("answer").with_usage(usage)
+        };
+        let llm = Arc::new(MockProvider::new(vec![
+            reply(30, 10),
+            reply(40, 20),
+            reply(1, 1),
+        ]));
+        let before = Session::new(graph.clone(), config.clone()).unwrap();
+        answer(&before, &llm).await;
+        answer(&before, &llm).await;
+        assert_eq!(before.llm_tokens_used(), 100);
+
+        let restored = restore_sessions_from_graph(&graph, None).await.unwrap();
+        let handles = build_restored_session_handles(&graph, &config, None, restored);
+        let after = &handles[&SessionId::from(before.id.0.as_str())].session;
+        assert_eq!(after.llm_tokens_used(), 100);
+        answer(after, &llm).await;
+        assert_eq!(
+            llm.call_count(),
+            2,
+            "the cap was reached before the restart"
+        );
+    }
+
     /// Restored sessions must honour `[agent] default_auto_approve` exactly like
     /// freshly created ones, with a gate attached so the toggle endpoint works.
     #[tokio::test]
