@@ -91,10 +91,9 @@ impl SessionMetadata {
 }
 
 /// The highest `(turn, position)` among the labels (`interaction_{turn}_{position}_{version}`)
-/// of the messages that `agent_id` produced; `(0, 0)` when there are none.
-fn last_turn_position(graph: &GraphStore, agent_id: &NodeId) -> Result<(u32, u32), AgentError> {
-    let produced = graph.neighbors(agent_id, Some(EdgeType::Produces), Direction::Outgoing)?;
-    Ok(produced
+/// of a session's messages; `(0, 0)` when there are none.
+fn last_turn_position(messages: &[GraphNode]) -> (u32, u32) {
+    messages
         .iter()
         .filter_map(|node| {
             let mut numbers = node.label()?.strip_prefix("interaction_")?.split('_');
@@ -103,7 +102,16 @@ fn last_turn_position(graph: &GraphStore, agent_id: &NodeId) -> Result<(u32, u32
             Some((turn, position))
         })
         .max()
-        .unwrap_or_default())
+        .unwrap_or_default()
+}
+
+/// The LLM tokens (input + output) recorded on a session's messages.
+fn recorded_llm_tokens(messages: &[GraphNode]) -> u64 {
+    messages
+        .iter()
+        .flat_map(|node| ["usage_input", "usage_output"].map(|key| node.metadata.get(key)))
+        .filter_map(|tokens| tokens?.as_u64())
+        .sum()
 }
 
 pub struct Session {
@@ -174,8 +182,9 @@ impl Session {
     /// Used at server startup to restore sessions that survived a restart.
     ///
     /// The conversation goes on after the newest message in the graph, with the
-    /// next turn number. Fails if the graph cannot be read, because a session
-    /// without its history would answer as if nothing had been said.
+    /// next turn number, and the tokens used before still count. Fails if the
+    /// graph cannot be read, because a session without its history would answer
+    /// as if nothing had been said.
     pub fn restore(
         graph: Arc<GraphStore>,
         node_id: graphirm_graph::nodes::NodeId,
@@ -185,7 +194,8 @@ impl Session {
         config.apply_disable_bash_system_notice();
         config.apply_pi_delegate_system_notice();
         let last_interaction = find_current_turn(&graph, &node_id)?;
-        let (turn, turn_pos) = last_turn_position(&graph, &node_id)?;
+        let messages = graph.neighbors(&node_id, Some(EdgeType::Produces), Direction::Outgoing)?;
+        let (turn, turn_pos) = last_turn_position(&messages);
         Ok(Self {
             id: node_id,
             agent_config: config,
@@ -197,7 +207,7 @@ impl Session {
             last_interaction_id: Arc::new(Mutex::new(last_interaction.map(|node| node.id))),
             turn_counter: AtomicU32::new(turn),
             turn_pos_counter: Arc::new(AtomicU32::new(turn_pos)),
-            llm_tokens_used: Arc::new(AtomicU64::new(0)),
+            llm_tokens_used: Arc::new(AtomicU64::new(recorded_llm_tokens(&messages))),
         })
     }
 
