@@ -1,4 +1,7 @@
+use std::collections::HashMap;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use futures::Stream;
@@ -32,7 +35,11 @@ impl OllamaProvider {
     pub fn from_env() -> Result<Self, LlmError> {
         let host =
             std::env::var("OLLAMA_HOST").unwrap_or_else(|_| "http://localhost:11434".to_string());
+        Self::with_base_url(&host)
+    }
 
+    /// Connect to Ollama at `host`, whatever the environment says.
+    pub fn with_base_url(host: &str) -> Result<Self, LlmError> {
         let client = ollama::Client::builder()
             .api_key(Nothing)
             .base_url(host)
@@ -49,6 +56,38 @@ impl Default for OllamaProvider {
     }
 }
 
+/// An ID that no other tool call has. Ollama sends none, and rig fills in the tool's name, which every call to
+/// that tool shares. The count separates the calls of this process; the time separates them from the calls that
+/// a stored session made before a restart.
+fn new_call_id() -> String {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    format!("call_{nanos:x}_{count:x}")
+}
+
+/// Ollama wants the tool's name with a result, and rig sends the result's ID in its place. So put the name of the
+/// call that each result answers there. A result without a known call keeps its ID.
+fn name_tool_results(mut messages: Vec<LlmMessage>) -> Vec<LlmMessage> {
+    let mut names: HashMap<String, String> = HashMap::new();
+    for part in messages.iter_mut().flat_map(|m| m.content.iter_mut()) {
+        match part {
+            ContentPart::ToolCall { id, name, .. } => {
+                names.insert(id.clone(), name.clone());
+            }
+            ContentPart::ToolResult { id, .. } => {
+                if let Some(name) = names.get(id) {
+                    id.clone_from(name);
+                }
+            }
+            _ => {}
+        }
+    }
+    messages
+}
+
 fn convert_response<T>(response: rig::completion::CompletionResponse<T>) -> LlmResponse {
     let mut content: Vec<ContentPart> = Vec::new();
     let mut has_tool_calls = false;
@@ -61,7 +100,7 @@ fn convert_response<T>(response: rig::completion::CompletionResponse<T>) -> LlmR
             AssistantContent::ToolCall(tc) => {
                 has_tool_calls = true;
                 content.push(ContentPart::tool_call(
-                    tc.id.clone(),
+                    new_call_id(),
                     tc.function.name.clone(),
                     tc.function.arguments.clone(),
                 ));
@@ -102,7 +141,7 @@ impl LlmProvider for OllamaProvider {
         let rig_tools: Vec<rig::completion::ToolDefinition> =
             tools.iter().cloned().map(Into::into).collect();
 
-        let rig_messages = convert_messages_to_rig(chat);
+        let rig_messages = convert_messages_to_rig(name_tool_results(chat));
 
         let (history, prompt) = if rig_messages.is_empty() {
             (vec![], Message::user(""))
@@ -185,8 +224,41 @@ impl LlmProvider for OllamaProvider {
 
 #[cfg(test)]
 mod tests {
+    use rig::OneOrMany;
+    use rig::completion::{CompletionResponse, Usage};
+
+    use super::*;
+
+    /// An answer as rig hands it over: each call's ID is the tool's name, because Ollama sends none.
+    fn answer_with_bash_calls(commands: &[&str]) -> LlmResponse {
+        let calls = commands.iter().map(|command| {
+            AssistantContent::tool_call("bash", "bash", serde_json::json!({ "command": command }))
+        });
+        convert_response(CompletionResponse {
+            choice: OneOrMany::many(calls).unwrap(),
+            usage: Usage::new(),
+            raw_response: (),
+            message_id: None,
+        })
+    }
+
+    fn call_ids(response: &LlmResponse) -> Vec<String> {
+        response
+            .tool_calls()
+            .into_iter()
+            .map(|part| match part {
+                ContentPart::ToolCall { id, .. } => id.clone(),
+                _ => unreachable!(),
+            })
+            .collect()
+    }
+
     #[test]
-    fn test_provider_name() {
-        assert_eq!("ollama", "ollama");
+    fn every_tool_call_gets_its_own_id() {
+        let mut ids = call_ids(&answer_with_bash_calls(&["one", "two"]));
+        ids.extend(call_ids(&answer_with_bash_calls(&["three"])));
+        assert_eq!(ids.len(), 3);
+        let distinct: std::collections::HashSet<&String> = ids.iter().collect();
+        assert_eq!(distinct.len(), 3, "IDs are shared: {ids:?}");
     }
 }
