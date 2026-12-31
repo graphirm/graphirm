@@ -45,6 +45,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   disappears, and an answer sent right after the event no longer fails.
 - **The VS Code panel showed the first session as selected without opening it.** Picking it did nothing, so with one session,
   an approval that it waited for could not be answered. The list now starts at "choose a session".
+- **With an Ollama model, all calls to one tool shared one ID.** A result could be put with the wrong call, and a late second
+  click on an approval could approve the next command. Each call now has its own ID. Calls stored before this change keep
+  the old one.
 - **Workflow and multi-agent tests hang indefinitely** — root cause was a connection pool deadlock in `GraphStore::list_recent_nodes`. The method held the single r2d2 pool connection while calling `get_node()` in a loop, which tried to acquire a second connection from the same pool — deadlocking the calling thread. Fixed by rewriting the method as a single SQL query that fetches all five columns at once (matching the pattern already used in `get_agent_nodes`). This unblocked all 136 agent unit tests and all 59 server unit tests; `cargo test --lib` across the workspace now completes in under 0.3 s per crate.
 
 - **VS Code/Cursor extension panel fails on new session** — two root causes corrected:
