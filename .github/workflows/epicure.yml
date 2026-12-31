@@ -27,18 +27,18 @@ jobs:
           else
             echo "readable=true" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0 # the whole range, and the work items before each commit
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: steps.readable.outputs.readable == 'true'
         with:
           repository: ${{ secrets.EPICURE_WORK_REPO }}
           ssh-key: ${{ secrets.EPICURE_WORK_DEPLOY_KEY }}
           path: work-repo
           fetch-depth: 0 # the work items at each commit's Epicure-Work trailer
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12" # epicure needs 3.11 or newer (ADR-0002)
       - name: epicure check
