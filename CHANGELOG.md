@@ -48,6 +48,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **With an Ollama model, all calls to one tool shared one ID.** A result could be put with the wrong call, and a late second
   click on an approval could approve the next command. Each call now has its own ID. Calls stored before this change keep
   the old one.
+- **A session forgot its earlier conversation after a server restart.** The model was sent only the messages after the restart.
+  A restored session now goes on after its newest message, and its turn numbers go on too. Sessions that were already
+  used after a restart keep that break: the messages before it stay in the graph, but are not sent.
 - **Workflow and multi-agent tests hang indefinitely** — root cause was a connection pool deadlock in `GraphStore::list_recent_nodes`. The method held the single r2d2 pool connection while calling `get_node()` in a loop, which tried to acquire a second connection from the same pool — deadlocking the calling thread. Fixed by rewriting the method as a single SQL query that fetches all five columns at once (matching the pattern already used in `get_agent_nodes`). This unblocked all 136 agent unit tests and all 59 server unit tests; `cargo test --lib` across the workspace now completes in under 0.3 s per crate.
 
 - **VS Code/Cursor extension panel fails on new session** — two root causes corrected:

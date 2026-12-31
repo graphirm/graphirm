@@ -4,11 +4,12 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
-use graphirm_graph::GraphStore;
 use graphirm_graph::edges::{EdgeType, GraphEdge};
 use graphirm_graph::nodes::{AgentData, GraphNode, InteractionData, NodeId, NodeType};
+use graphirm_graph::{Direction, GraphStore};
 
 use crate::config::AgentConfig;
+use crate::context::find_current_turn;
 use crate::error::AgentError;
 use crate::hitl::HitlGate;
 use crate::knowledge::memory::MemoryRetriever;
@@ -89,6 +90,22 @@ impl SessionMetadata {
     }
 }
 
+/// The highest `(turn, position)` among the labels (`interaction_{turn}_{position}_{version}`)
+/// of the messages that `agent_id` produced; `(0, 0)` when there are none.
+fn last_turn_position(graph: &GraphStore, agent_id: &NodeId) -> Result<(u32, u32), AgentError> {
+    let produced = graph.neighbors(agent_id, Some(EdgeType::Produces), Direction::Outgoing)?;
+    Ok(produced
+        .iter()
+        .filter_map(|node| {
+            let mut numbers = node.label()?.strip_prefix("interaction_")?.split('_');
+            let turn = numbers.next()?.parse().ok()?;
+            let position = numbers.next()?.parse().ok()?;
+            Some((turn, position))
+        })
+        .max()
+        .unwrap_or_default())
+}
+
 pub struct Session {
     pub id: NodeId,
     pub agent_config: AgentConfig,
@@ -155,15 +172,21 @@ impl Session {
     /// Unlike [`Session::new`], this does **not** create a new Agent node — it
     /// binds to the node that is already in the graph under `node_id`.
     /// Used at server startup to restore sessions that survived a restart.
+    ///
+    /// The conversation goes on after the newest message in the graph, with the
+    /// next turn number. Fails if the graph cannot be read, because a session
+    /// without its history would answer as if nothing had been said.
     pub fn restore(
         graph: Arc<GraphStore>,
         node_id: graphirm_graph::nodes::NodeId,
         mut config: AgentConfig,
         created_at: DateTime<Utc>,
-    ) -> Self {
+    ) -> Result<Self, AgentError> {
         config.apply_disable_bash_system_notice();
         config.apply_pi_delegate_system_notice();
-        Self {
+        let last_interaction = find_current_turn(&graph, &node_id)?;
+        let (turn, turn_pos) = last_turn_position(&graph, &node_id)?;
+        Ok(Self {
             id: node_id,
             agent_config: config,
             graph,
@@ -171,11 +194,11 @@ impl Session {
             hitl: None,
             memory_retriever: None,
             runtime_system_suffix: tokio::sync::Mutex::new(String::new()),
-            last_interaction_id: Arc::new(Mutex::new(None)),
-            turn_counter: AtomicU32::new(0),
-            turn_pos_counter: Arc::new(AtomicU32::new(0)),
+            last_interaction_id: Arc::new(Mutex::new(last_interaction.map(|node| node.id))),
+            turn_counter: AtomicU32::new(turn),
+            turn_pos_counter: Arc::new(AtomicU32::new(turn_pos)),
             llm_tokens_used: Arc::new(AtomicU64::new(0)),
-        }
+        })
     }
 
     /// Total LLM tokens (input + output) accumulated for this session from
@@ -391,7 +414,6 @@ impl Session {
 mod tests {
     use super::*;
     use crate::hitl::HitlGate;
-    use graphirm_graph::Direction;
 
     #[test]
     fn test_session_creates_agent_node_in_graph() {
@@ -654,7 +676,8 @@ mod tests {
         let agent_count_before = graph.get_agent_nodes().unwrap().len();
 
         let config = AgentConfig::default();
-        let session = Session::restore(graph.clone(), node_id.clone(), config, chrono::Utc::now());
+        let session =
+            Session::restore(graph.clone(), node_id.clone(), config, chrono::Utc::now()).unwrap();
 
         assert_eq!(
             graph.get_agent_nodes().unwrap().len(),
@@ -664,6 +687,71 @@ mod tests {
         assert_eq!(
             session.id, node_id,
             "restored session must use the existing node id"
+        );
+    }
+
+    /// After a server restart, the model must still get the earlier conversation (B-0013).
+    #[tokio::test]
+    async fn restored_session_continues_its_conversation_and_turns() {
+        let reply = |role: &str, content: &str| {
+            GraphNode::new(NodeType::Interaction(InteractionData {
+                role: role.to_string(),
+                content: content.to_string(),
+                token_count: None,
+            }))
+        };
+        let graph = Arc::new(GraphStore::open_memory().unwrap());
+        let before = Session::new(graph.clone(), AgentConfig::default()).unwrap();
+        before.add_user_message("first prompt").await.unwrap();
+        let first_reply = reply("assistant", "first answer");
+        before.record_interaction(first_reply).await.unwrap();
+        before.add_user_message("second prompt").await.unwrap();
+        let second_reply = reply("assistant", "second answer");
+        before.record_interaction(second_reply).await.unwrap();
+
+        // Another session's turns must not leak into this one.
+        let other = Session::new(graph.clone(), AgentConfig::default()).unwrap();
+        for _ in 0..5 {
+            other.add_user_message("other session").await.unwrap();
+        }
+
+        let restore = || {
+            let (id, config) = (before.id.clone(), AgentConfig::default());
+            Session::restore(graph.clone(), id, config, before.created_at).unwrap()
+        };
+
+        // Without a new prompt, the current turn goes on where it stopped.
+        let same_turn = restore();
+        let label = |id: &NodeId| graph.get_node(id).unwrap().label().map(String::from);
+        let note = reply("assistant", "late note");
+        let note = same_turn.record_interaction(note).await.unwrap();
+        assert_eq!(label(&note).as_deref(), Some("interaction_2_3_1"));
+
+        let after = restore();
+        let third = after.add_user_message("third prompt").await.unwrap();
+        assert_eq!(label(&third).as_deref(), Some("interaction_3_1_1"));
+
+        let config = crate::context::ContextConfig::default();
+        let window = crate::context::build_context(&graph, &after.id, &config).unwrap();
+        let sent: Vec<&str> = window
+            .messages
+            .iter()
+            .flat_map(|message| &message.content)
+            .map(|part| match part {
+                graphirm_llm::ContentPart::Text { text } => text.as_str(),
+                other => panic!("only text was recorded, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                "first prompt",
+                "first answer",
+                "second prompt",
+                "second answer",
+                "late note",
+                "third prompt"
+            ]
         );
     }
 

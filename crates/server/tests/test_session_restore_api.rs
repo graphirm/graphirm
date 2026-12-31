@@ -210,6 +210,33 @@ mod tests {
         );
     }
 
+    /// The model gets the conversation from before the restart, and turn numbers go on (B-0013).
+    #[tokio::test]
+    async fn test_restored_session_continues_its_conversation() {
+        let graph = Arc::new(GraphStore::open_memory().unwrap());
+        let config = AgentConfig::default();
+        let before = graphirm_agent::Session::new(graph.clone(), config.clone()).unwrap();
+        before.add_user_message("before one").await.unwrap();
+        before.add_user_message("before two").await.unwrap();
+
+        let restored = restore_sessions_from_graph(&graph, None).await.unwrap();
+        let handles = build_restored_session_handles(&graph, &config, None, restored);
+        let session = &handles[&SessionId::from(before.id.0.as_str())].session;
+        let prompt = session.add_user_message("after").await.unwrap();
+
+        let thread = graph.conversation_thread(&prompt).unwrap();
+        let sent: Vec<&str> = thread
+            .iter()
+            .rev()
+            .map(|node| match &node.node_type {
+                NodeType::Interaction(message) => message.content.as_str(),
+                other => panic!("expected a message, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(sent, ["before one", "before two", "after"]);
+        assert_eq!(session.current_turn(), 3);
+    }
+
     /// Restored sessions must honour `[agent] default_auto_approve` exactly like
     /// freshly created ones, with a gate attached so the toggle endpoint works.
     #[tokio::test]

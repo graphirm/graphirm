@@ -34,6 +34,8 @@ pub use types::{
 /// headless (nobody is watching a restored session), so the reported
 /// `auto_approve` field is truthful and `POST /api/sessions/{id}/auto-approve`
 /// re-gates the loop. Configured judges are attached as on create.
+///
+/// A session whose conversation cannot be read is left out, with an error in the log.
 pub fn build_restored_session_handles(
     graph: &Arc<GraphStore>,
     agent_config: &AgentConfig,
@@ -68,8 +70,13 @@ pub fn build_restored_session_handles(
         hitl.set_headless(true);
 
         let node_id = NodeId(id_str.clone());
-        let session = Session::restore(graph.clone(), node_id, config, meta.created_at)
-            .with_hitl(hitl.clone());
+        let session = match Session::restore(graph.clone(), node_id, config, meta.created_at) {
+            Ok(session) => session.with_hitl(hitl.clone()),
+            Err(e) => {
+                tracing::error!(session_id = %id_str, "Session not restored: {e}");
+                continue;
+            }
+        };
         let session = if let Some(retriever) = memory_retriever {
             session.with_memory_retriever(retriever.clone())
         } else {
