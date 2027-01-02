@@ -1548,16 +1548,54 @@ impl GraphStore {
     ///
     /// These are global rules/conventions that should always surface regardless of recency.
     pub fn list_pinned_knowledge(&self, limit: usize) -> Result<Vec<GraphNode>, GraphError> {
-        let conn = self.pool.get()?;
-
-        let mut stmt = conn.prepare(
+        self.pinned_knowledge(
             "SELECT id, data, metadata, created_at, updated_at \
              FROM nodes WHERE node_type = 'knowledge' AND json_extract(metadata, '$.pinned') = 1 \
              ORDER BY created_at ASC LIMIT ?1",
-        )?;
+            [limit as i64],
+        )
+    }
 
+    /// How many pinned Knowledge nodes there are.
+    pub fn count_pinned_knowledge(&self) -> Result<usize, GraphError> {
+        let conn = self.pool.get()?;
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM nodes \
+             WHERE node_type = 'knowledge' AND json_extract(metadata, '$.pinned') = 1",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(count as usize)
+    }
+
+    /// Pinned Knowledge nodes whose entity is exactly one of `names`, newest first. With
+    /// `entity_type`, only nodes of that type.
+    pub fn pinned_knowledge_about(
+        &self,
+        names: &[String],
+        entity_type: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<GraphNode>, GraphError> {
+        self.pinned_knowledge(
+            "SELECT id, data, metadata, created_at, updated_at \
+             FROM nodes WHERE node_type = 'knowledge' AND json_extract(metadata, '$.pinned') = 1 \
+               AND json_extract(data, '$.entity') IN (SELECT value FROM json_each(?1)) \
+               AND (?2 IS NULL OR json_extract(data, '$.entity_type') = ?2) \
+             ORDER BY created_at DESC LIMIT ?3",
+            rusqlite::params![serde_json::to_string(names)?, entity_type, limit as i64],
+        )
+    }
+
+    /// Runs `sql`, which selects id, data, metadata, created_at and updated_at of Knowledge nodes.
+    fn pinned_knowledge(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+    ) -> Result<Vec<GraphNode>, GraphError> {
+        let conn = self.pool.get()?;
+        let mut stmt = conn.prepare(sql)?;
         let rows: Vec<(String, String, String, String, String)> = stmt
-            .query_map([limit as i64], |row| {
+            .query_map(params, |row| {
                 Ok((
                     row.get(0)?,
                     row.get(1)?,

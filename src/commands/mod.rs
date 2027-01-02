@@ -10,6 +10,8 @@ pub mod model;
 pub mod pi_run;
 pub mod score_pieces;
 pub mod serve;
+#[cfg(test)]
+mod test_knowledge;
 pub mod trace_analysis;
 
 use std::path::{Path, PathBuf};

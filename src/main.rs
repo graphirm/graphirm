@@ -223,8 +223,23 @@ enum Commands {
 
 #[derive(Subcommand)]
 enum KnowledgeAction {
-    /// List all pinned Knowledge nodes
+    /// List pinned Knowledge nodes, oldest first
     List {
+        /// Max nodes to show
+        #[arg(short, long, default_value = "50")]
+        limit: usize,
+        /// Output as JSON array instead of formatted text
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show the pinned Knowledge nodes about the given names, newest first
+    About {
+        /// Exact entity names, such as file paths
+        #[arg(required = true)]
+        names: Vec<String>,
+        /// Only nodes of this entity type
+        #[arg(long)]
+        entity_type: Option<String>,
         /// Max nodes to show
         #[arg(short, long, default_value = "50")]
         limit: usize,
