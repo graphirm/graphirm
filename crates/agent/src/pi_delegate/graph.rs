@@ -15,7 +15,8 @@
 //! synchronous and must never block a runtime worker. Task and Agent metadata
 //! never carry the Pi `binary` path (the node is returned by
 //! `GET /api/sessions/{id}/graph`); the Task stores `provider`, `model` and
-//! `exit_code`, the Pi Agent stores `pi_version`, `pi_session_id`, `pi_cwd`.
+//! `exit_code`, the Pi Agent stores `pi_version`, `pi_session_id`, `pi_cwd` and
+//! the run's cost totals ([`RunCost`]).
 //!
 //! **Deliberate deviation from design D2:** tool and assistant node *content*
 //! is capped by the fixed [`MAX_TOOL_CONTENT_CHARS`], not by `max_result_chars`.
@@ -52,6 +53,7 @@ use serde_json::{Map, Value, json};
 use crate::error::AgentError;
 use crate::hitl_judge::MAX_ARGS_CHARS;
 use crate::knowledge::reply_pieces::{PiSources, record_reply_pieces_with};
+use crate::pi_delegate::cost::RunCost;
 use crate::pi_delegate::direct::resolve_in;
 
 /// Discriminator stored as `metadata.executor` on every node this module writes.
@@ -163,6 +165,8 @@ pub struct PiRun {
     started: Instant,
     max_result_chars: usize,
     finished: bool,
+    /// What the run cost so far; written to the Pi Agent by [`PiRun::finish`].
+    pub cost: RunCost,
     /// Work folder and tool calls so far, for resolving `file:` / `tool:` citations.
     sources: PiSources,
 }
@@ -226,6 +230,7 @@ impl PiRun {
             started: Instant::now(),
             max_result_chars,
             finished: false,
+            cost: RunCost::default(),
             sources: PiSources {
                 calls: Vec::new(),
                 workdir: ctx.working_dir.clone(),
@@ -365,6 +370,17 @@ impl PiRun {
         extra.insert("tool_calls".into(), json!(self.tool_calls));
         extra.insert("duration_ms".into(), json!(duration_ms));
 
+        // A run that did not end well may have paid for a turn Pi never reported.
+        if !matches!(
+            outcome,
+            PiRunFinish::Completed {
+                exit_code: Some(0),
+                ..
+            }
+        ) {
+            self.cost.add_gap();
+        }
+        let cost = self.cost.to_metadata();
         let (task_status, agent_status) = self.outcome_metadata(outcome, &mut extra);
 
         let g = self.graph.clone();
@@ -372,7 +388,7 @@ impl PiRun {
         let pi_agent_id = self.pi_agent_id.clone();
         let written = run_blocking(move || {
             set_task_status(&g, &task_id, task_status, extra)?;
-            set_agent_status(&g, &pi_agent_id, agent_status)
+            set_agent_status(&g, &pi_agent_id, agent_status, cost)
         })
         .await;
         if let Err(e) = written {
@@ -618,12 +634,18 @@ fn set_task_status(
     Ok(())
 }
 
-/// Sync: sets the Pi Agent status string.
-fn set_agent_status(g: &GraphStore, agent_id: &NodeId, status: &str) -> Result<(), AgentError> {
+/// Sync: sets the Pi Agent status string and merges `extra` into its metadata.
+fn set_agent_status(
+    g: &GraphStore,
+    agent_id: &NodeId,
+    status: &str,
+    extra: Map<String, Value>,
+) -> Result<(), AgentError> {
     let mut node = g.get_node(agent_id)?;
     if let NodeType::Agent(ref mut data) = node.node_type {
         data.status = status.to_string();
     }
+    merge_metadata(&mut node, extra);
     g.update_node(agent_id, node)?;
     Ok(())
 }
@@ -642,7 +664,7 @@ fn mark_failed(
     extra.insert("failure".into(), json!(kind));
     extra.insert("duration_ms".into(), json!(duration_ms));
     set_task_status(g, task_id, TaskStatus::Failed, extra)?;
-    set_agent_status(g, pi_agent_id, "failed")
+    set_agent_status(g, pi_agent_id, "failed", Map::new())
 }
 
 /// Runs a synchronous store closure off the runtime, mapping `JoinError` the

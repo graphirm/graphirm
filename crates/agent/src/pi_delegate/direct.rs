@@ -22,6 +22,7 @@ use serde::Serialize;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
+use super::cost::RunCost;
 use super::tool::PiDelegateTool;
 use crate::config::PiConfig;
 use crate::error::AgentError;
@@ -40,6 +41,20 @@ pub struct DirectRun {
     pub ok: bool,
     /// Pi's summary on success, or the reason it failed.
     pub summary: String,
+    /// Finished model turns, over all tries.
+    pub turns: u32,
+    /// What those turns cost, over all tries; `None` when Pi reported no price.
+    pub cost_usd: Option<f64>,
+    /// `false` when more may have been paid for than `cost_usd` says.
+    pub cost_complete: bool,
+}
+
+impl DirectRun {
+    fn set_cost(&mut self, cost: &RunCost) {
+        self.turns = cost.turns;
+        self.cost_usd = cost.usd;
+        self.cost_complete = cost.complete();
+    }
 }
 
 /// Starts Pi in `workdir` with `task` and records the run in `graph`.
@@ -56,7 +71,8 @@ pub async fn run_pi_direct(
 ) -> Result<DirectRun, AgentError> {
     let pi = checked_config(pi, task)?;
     let director_id = add_director(&graph)?;
-    delegate_once(&graph, &director_id, workdir, &pi, task, timeout).await
+    let (run, _) = delegate_once(&graph, &director_id, workdir, &pi, task, timeout).await?;
+    Ok(run)
 }
 
 fn checked_config(mut pi: PiConfig, task: &str) -> Result<PiConfig, AgentError> {
@@ -85,7 +101,8 @@ fn add_director(graph: &GraphStore) -> Result<NodeId, AgentError> {
     Ok(graph.add_node(director)?)
 }
 
-/// One delegation under `director_id`: a user Interaction holding `task`, then Pi on it.
+/// One delegation under `director_id`: a user Interaction holding `task`, then Pi on it. Returns
+/// the run and what it cost.
 async fn delegate_once(
     graph: &Arc<GraphStore>,
     director_id: &NodeId,
@@ -93,7 +110,7 @@ async fn delegate_once(
     pi: &PiConfig,
     task: &str,
     timeout: Option<Duration>,
-) -> Result<DirectRun, AgentError> {
+) -> Result<(DirectRun, RunCost), AgentError> {
     let request = GraphNode::new(NodeType::Interaction(InteractionData {
         role: "user".to_string(),
         content: task.to_string(),
@@ -149,12 +166,30 @@ async fn delegate_once(
         Ok(out) => (completed && !out.is_error, out.content),
         Err(e) => (false, describe(&e)),
     };
-    Ok(DirectRun {
+    let cost = match &task_id {
+        Some(id) => recorded_cost(graph, id)?,
+        None => RunCost::default(),
+    };
+    let mut run = DirectRun {
         director_id: director_id.to_string(),
         task_id: task_id.map(|id| id.to_string()),
         ok,
         summary,
-    })
+        turns: 0,
+        cost_usd: None,
+        cost_complete: false,
+    };
+    run.set_cost(&cost);
+    Ok((run, cost))
+}
+
+/// The totals on the Pi Agent node of a run's Task.
+fn recorded_cost(graph: &GraphStore, task_id: &NodeId) -> Result<RunCost, AgentError> {
+    let agents = graph.neighbors(task_id, Some(EdgeType::SpawnedBy), Direction::Outgoing)?;
+    Ok(agents
+        .first()
+        .map(|a| RunCost::from_metadata(&a.metadata))
+        .unwrap_or_default())
 }
 
 /// Most changed paths recorded for one try.
@@ -410,9 +445,13 @@ pub async fn run_pi_checked(
 
     let mut prompt = first_task(task, &covering, test.as_deref());
     let mut tries = 0;
+    let mut total = RunCost::default();
     loop {
         tries += 1;
-        let mut run = delegate_once(&graph, &director_id, workdir, &pi, &prompt, timeout).await?;
+        let (mut run, cost) =
+            delegate_once(&graph, &director_id, workdir, &pi, &prompt, timeout).await?;
+        total.add_run(&cost);
+        run.set_cost(&total);
         let (Some(cmd), Some(task_id)) = (test.as_deref(), run.task_id.clone()) else {
             return Ok(CheckedRun {
                 run,

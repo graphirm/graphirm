@@ -491,6 +491,8 @@ impl<'a> RunDriver<'a> {
             }
             PiEvent::Error(msg) => self.stats.errors.push(msg),
             PiEvent::AgentEnd { will_retry: true } => self.stats.retries += 1,
+            // Summarising a long chat is a model call whose cost Pi does not report as a turn.
+            PiEvent::Lifecycle(ty) if ty == "compaction_start" => self.run.cost.add_gap(),
             PiEvent::Unknown(ty) => {
                 self.stats.unknown_events += 1;
                 tracing::debug!(event_type = %ty, "unknown pi event");
@@ -624,6 +626,10 @@ impl<'a> RunDriver<'a> {
         error_message: Option<String>,
         usage: Option<Value>,
     ) {
+        // Before the text check: a turn with only tool calls or thinking costs money too.
+        self.run
+            .cost
+            .add_turn(usage.as_ref(), stop_reason.as_deref());
         if let Some(err) = error_message {
             // `PiEvent::Error` is capped by the parser; `errorMessage` is not.
             self.stats.errors.push(format!(
@@ -691,7 +697,10 @@ impl<'a> RunDriver<'a> {
 
     /// Pi exited on its own: a non-zero exit with no final message is a
     /// failure; anything else completes (the exit code is reported).
-    async fn finish_exited(self, outcome: PiRunOutcome) -> Result<ToolOutput, ToolError> {
+    async fn finish_exited(mut self, outcome: PiRunOutcome) -> Result<ToolOutput, ToolError> {
+        if outcome.malformed_lines > 0 || outcome.oversized_lines > 0 {
+            self.run.cost.add_gap(); // a line that could not be read may have been a turn
+        }
         if self.stats.last_text.is_none() && outcome.exit_code != Some(0) {
             let code = outcome
                 .exit_code

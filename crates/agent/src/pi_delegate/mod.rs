@@ -19,6 +19,7 @@
 //!   ([`register_pi_delegate`]) and the system-prompt notice
 //!   ([`apply_pi_delegate_system_notice`]).
 
+pub mod cost;
 pub mod direct;
 pub mod events;
 pub mod graph;
@@ -28,6 +29,7 @@ pub mod process;
 pub mod score;
 pub mod tool;
 
+pub use cost::RunCost;
 pub use direct::{
     CheckedRun, Checks, DIRECTOR_NAME, DirectRun, FEEDBACK_LINES, MAX_COVERING_TESTS,
     covering_tests, is_test_path, run_pi_checked, run_pi_direct,
