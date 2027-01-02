@@ -1,47 +1,65 @@
+use std::io::Write;
 use std::path::Path;
+
+use graphirm_graph::GraphStore;
 
 use crate::KnowledgeAction;
 use crate::error::GraphirmError;
 
 pub fn run(action: KnowledgeAction, db_path: &Path) -> Result<(), GraphirmError> {
     let store = super::open_store(db_path)?;
+    answer(
+        action,
+        &store,
+        &mut std::io::stdout(),
+        &mut std::io::stderr(),
+    )
+}
 
+/// Runs `action` on `store`: the answer goes to `out`, remarks about it to `err`.
+pub(super) fn answer(
+    action: KnowledgeAction,
+    store: &GraphStore,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<(), GraphirmError> {
     match action {
         KnowledgeAction::List { limit, json } => {
             let nodes = store.list_pinned_knowledge(limit)?;
-            if nodes.is_empty() {
-                println!("No pinned knowledge nodes.");
-            } else if json {
-                let arr: Vec<serde_json::Value> = nodes
-                    .iter()
-                    .filter_map(|node| {
-                        if let graphirm_graph::NodeType::Knowledge(ref kd) = node.node_type {
-                            let mut obj = serde_json::Map::new();
-                            obj.insert("id".to_string(), serde_json::json!(node.id.0));
-                            obj.insert("entity".to_string(), serde_json::json!(kd.entity));
-                            obj.insert(
-                                "entity_type".to_string(),
-                                serde_json::json!(kd.entity_type),
-                            );
-                            obj.insert("summary".to_string(), serde_json::json!(kd.summary));
-                            obj.insert("confidence".to_string(), serde_json::json!(kd.confidence));
-                            Some(serde_json::Value::Object(obj))
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                println!("{}", serde_json::to_string_pretty(&arr)?);
+            if nodes.is_empty() && !json {
+                writeln!(out, "No pinned knowledge nodes.")?;
             } else {
-                for node in &nodes {
-                    if let graphirm_graph::NodeType::Knowledge(ref kd) = node.node_type {
-                        println!(
-                            "{}  [{}] {}: {}",
-                            node.id.0, kd.entity_type, kd.entity, kd.summary
-                        );
-                    }
-                }
-                println!("\n{} pinned node(s)", nodes.len());
+                print_nodes(&nodes, json, out)?;
+            }
+            let left_out = store.count_pinned_knowledge()?.saturating_sub(nodes.len());
+            if left_out > 0 {
+                writeln!(
+                    err,
+                    "{left_out} newer node(s) not shown; raise --limit to see them"
+                )?;
+            }
+        }
+        KnowledgeAction::About {
+            names,
+            entity_type,
+            limit,
+            json,
+        } => {
+            // One more than asked for shows whether the limit left any out.
+            let mut nodes = store.pinned_knowledge_about(
+                &names,
+                entity_type.as_deref(),
+                limit.saturating_add(1),
+            )?;
+            let more = nodes.len() > limit;
+            nodes.truncate(limit);
+            if nodes.is_empty() && !json {
+                writeln!(out, "No pinned knowledge nodes about {}.", names.join(", "))?;
+            } else {
+                print_nodes(&nodes, json, out)?;
+            }
+            if more {
+                writeln!(err, "older node(s) not shown; raise --limit to see them")?;
             }
         }
         KnowledgeAction::Pin {
@@ -64,7 +82,7 @@ pub fn run(action: KnowledgeAction, db_path: &Path) -> Result<(), GraphirmError>
                 ..node
             };
             let id = store.add_node(node)?;
-            println!("Pinned: {} ({})", entity, id.0);
+            writeln!(out, "Pinned: {} ({})", entity, id.0)?;
         }
         KnowledgeAction::Unpin { id } => {
             let node_id = graphirm_graph::NodeId(id);
@@ -73,8 +91,43 @@ pub fn run(action: KnowledgeAction, db_path: &Path) -> Result<(), GraphirmError>
                 obj.remove("pinned");
             }
             store.update_node(&node_id, node)?;
-            println!("Unpinned: {}", node_id.0);
+            writeln!(out, "Unpinned: {}", node_id.0)?;
         }
+    }
+    Ok(())
+}
+
+fn print_nodes(
+    nodes: &[graphirm_graph::GraphNode],
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<(), GraphirmError> {
+    let known = nodes.iter().filter_map(|node| match &node.node_type {
+        graphirm_graph::NodeType::Knowledge(kd) => Some((&node.id.0, kd)),
+        _ => None,
+    });
+    if json {
+        let notes: Vec<serde_json::Value> = known
+            .map(|(id, kd)| {
+                serde_json::json!({
+                    "id": id,
+                    "entity": kd.entity,
+                    "entity_type": kd.entity_type,
+                    "summary": kd.summary,
+                    "confidence": kd.confidence,
+                })
+            })
+            .collect();
+        writeln!(out, "{}", serde_json::to_string_pretty(&notes)?)?;
+    } else {
+        for (id, kd) in known {
+            writeln!(
+                out,
+                "{}  [{}] {}: {}",
+                id, kd.entity_type, kd.entity, kd.summary
+            )?;
+        }
+        writeln!(out, "\n{} pinned node(s)", nodes.len())?;
     }
     Ok(())
 }

@@ -26,6 +26,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   - Replies and tool results are cleaned before the web app and the VS Code panel show them, so a script hidden in one
     cannot run. The web app also sends a Content-Security-Policy. Images from other websites no longer load in replies.
 
+### Added
+
+- `graphirm knowledge about <name>...` shows the pinned notes about exact names, such as file paths, newest first.
+- `graphirm knowledge list` shows the oldest notes up to its limit (50 by default) and now says on stderr how many newer ones it
+  left out. With `--json`, an empty list is now `[]`.
+
 ### Changed
 
 - **Sessions created over HTTP now ask before a destructive tool runs.** `default_auto_approve` is now `false`, in the
