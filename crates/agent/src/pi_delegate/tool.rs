@@ -36,7 +36,6 @@ use tokio::task::JoinHandle;
 
 use super::events::{MAX_ERROR_CHARS, PiEvent, flatten_result};
 use super::graph::{PiRun, PiRunFinish, PiToolCall, truncate_within};
-use super::pieces::cut_html_index;
 use super::process::{
     PiProcessError, PiRunHandle, PiRunOutcome, PiSpawnSpec, probe_version, spawn_pi,
 };
@@ -328,7 +327,7 @@ impl Tool for PiDelegateTool {
         )
         .await
         .map_err(|e| ToolError::ExecutionFailed(format!("recording Pi delegation: {e}")))?;
-        let driver = RunDriver::new(self, ctx, run, parsed.task.clone(), parsed.timeout);
+        let driver = RunDriver::new(self, ctx, run);
         driver.notify_run_changed();
 
         let spec = PiSpawnSpec {
@@ -377,19 +376,10 @@ struct RunDriver<'a> {
     stats: RunStats,
     pending: HashMap<String, PendingCall>,
     judge_warned: bool,
-    task: String,
-    timeout: Duration,
-    html_retried: bool,
 }
 
 impl<'a> RunDriver<'a> {
-    fn new(
-        tool: &'a PiDelegateTool,
-        ctx: &'a ToolContext,
-        run: PiRun,
-        task: String,
-        timeout: Duration,
-    ) -> Self {
+    fn new(tool: &'a PiDelegateTool, ctx: &'a ToolContext, run: PiRun) -> Self {
         Self {
             tool,
             ctx,
@@ -399,9 +389,6 @@ impl<'a> RunDriver<'a> {
             stats: RunStats::default(),
             pending: HashMap::new(),
             judge_warned: false,
-            task,
-            timeout,
-            html_retried: false,
         }
     }
 
@@ -420,24 +407,8 @@ impl<'a> RunDriver<'a> {
     }
 
     /// Drain every event, then await the process outcome and finish.
-    /// A turn-ending reply that is not an HTML index is spawned once more.
     async fn consume(mut self, handle: PiRunHandle) -> Result<ToolOutput, ToolError> {
         let result = self.drive(handle).await;
-        let result = if self.should_retry_html(&result) {
-            self.html_retried = true;
-            let spec = PiSpawnSpec {
-                config: &self.tool.config,
-                cwd: &self.ctx.working_dir,
-                task: &self.task,
-                timeout: self.timeout,
-            };
-            match spawn_pi(spec, self.ctx.signal.clone()).await {
-                Ok(handle) => self.drive(handle).await,
-                Err(e) => return self.finish(Err(e)).await,
-            }
-        } else {
-            result
-        };
         self.abort_pending_judges();
         self.finish(result).await
     }
@@ -447,16 +418,6 @@ impl<'a> RunDriver<'a> {
             self.on_event(event).await;
         }
         handle.wait().await
-    }
-
-    fn should_retry_html(&self, result: &Result<PiRunOutcome, PiProcessError>) -> bool {
-        if self.html_retried || result.is_err() {
-            return false;
-        }
-        match &self.stats.last_text {
-            Some(text) => cut_html_index(text).is_err(),
-            None => false,
-        }
     }
 
     async fn on_event(&mut self, event: PiEvent) {
@@ -1238,23 +1199,15 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn retries_a_failed_html_cut_once() {
-        let page = r##"<nav id="index"><ul><li><a href="#part1">1.0.0 [statement] Overview</a></li></ul></nav><section id="part1" class="statement"><h2>1.0.0 Overview</h2><p>1.0.1 One sentence.</p></section>"##;
+    async fn a_failed_html_cut_does_not_start_pi_again() {
         let dir = tempfile::TempDir::new().expect("tempdir");
         let bad = dir.path().join("bad.jsonl");
-        let good = dir.path().join("good.jsonl");
-        let also_bad = dir.path().join("also-bad.jsonl");
         std::fs::write(&bad, assistant_fixture("not html")).expect("bad");
-        std::fs::write(&good, assistant_fixture(page)).expect("good");
-        std::fs::write(&also_bad, assistant_fixture("still not html")).expect("also bad");
-
-        let seq = dir.path().join("seq.txt");
         let log = dir.path().join("spawns.txt");
-        std::fs::write(&seq, format!("{}\n{}\n", bad.display(), good.display())).expect("seq");
         let (ctx, _) = make_ctx(dir.path());
         let tool = PiDelegateTool::new(
             fake_config(&[
-                ("FAKE_PI_FIXTURE_SEQ", &seq.display().to_string()),
+                ("FAKE_PI_FIXTURE", &bad.display().to_string()),
                 ("FAKE_PI_SPAWN_LOG", &log.display().to_string()),
                 ("FAKE_PI_DELAY_MS", "0"),
             ]),
@@ -1265,65 +1218,12 @@ mod tests {
             .expect("ok");
 
         let spawns = std::fs::read_to_string(&log).expect("log");
-        assert_eq!(spawns.lines().count(), 2, "{spawns}");
+        assert_eq!(spawns.lines().count(), 1, "{spawns}");
         let assistants = assistant_messages(&ctx);
-        assert_eq!(assistants.len(), 2);
-        let plain = assistants
-            .iter()
-            .find(|n| interaction_content(n) == "not html")
-            .expect("failed cut kept");
-        let cut = assistants
-            .iter()
-            .find(|n| interaction_content(n) == page)
-            .expect("second message");
-        // Plain text now gets markdown pieces too; the point is both messages are kept.
-        assert!(!reply_parts(&ctx.graph, plain).is_empty());
-        assert_eq!(reply_parts(&ctx.graph, cut).len(), 1);
-
-        let seq = dir.path().join("seq-fail.txt");
-        let log = dir.path().join("spawns-fail.txt");
-        std::fs::write(
-            &seq,
-            format!(
-                "{}\n{}\n{}\n",
-                bad.display(),
-                also_bad.display(),
-                good.display()
-            ),
-        )
-        .expect("seq");
-        let (ctx, _) = make_ctx(dir.path());
-        let tool = PiDelegateTool::new(
-            fake_config(&[
-                ("FAKE_PI_FIXTURE_SEQ", &seq.display().to_string()),
-                ("FAKE_PI_SPAWN_LOG", &log.display().to_string()),
-                ("FAKE_PI_DELAY_MS", "0"),
-            ]),
-            None,
-        );
-        tool.execute(json!({"task": "answer"}), &ctx)
-            .await
-            .expect("ok");
-        let spawns = std::fs::read_to_string(&log).expect("log");
-        assert_eq!(spawns.lines().count(), 2, "{spawns}");
-        let assistants = assistant_messages(&ctx);
-        assert_eq!(assistants.len(), 2);
-        assert!(
-            assistants
-                .iter()
-                .any(|n| interaction_content(n) == "not html")
-        );
-        let second = assistants
-            .iter()
-            .find(|n| interaction_content(n) == "still not html")
-            .expect("second failure kept");
-        // Plain text gets markdown pieces now; neither message is lost.
-        assert!(
-            assistants
-                .iter()
-                .all(|n| !reply_parts(&ctx.graph, n).is_empty())
-        );
-        assert!(!reply_parts(&ctx.graph, second).is_empty());
+        assert_eq!(assistants.len(), 1);
+        assert_eq!(interaction_content(&assistants[0]), "not html");
+        // Plain text is cut by the markdown route.
+        assert!(!reply_parts(&ctx.graph, &assistants[0]).is_empty());
     }
 
     fn interaction_content(node: &GraphNode) -> &str {

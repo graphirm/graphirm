@@ -37,6 +37,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 
+- **A Pi run no longer starts the whole task again when the reply is not in page format.** The second start cost extra, worked on
+  files the first had changed, and got the full time limit again. Such a reply is cut into pieces as markdown.
 - **`graphirm pi-run` now says what a run cost.** Its output has `turns`, `cost_usd` and `cost_complete`, summed over all tries,
   and the Pi agent node holds the totals of its own try. Turns without text count too. `cost_complete` is false when Pi reported
   tokens without a price, or the run was stopped or failed.
